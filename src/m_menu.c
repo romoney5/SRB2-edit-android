@@ -15784,7 +15784,7 @@ static void M_HandleConnectIP(INT32 choice)
 
 			/* FALLTHRU */
 		default:
-#ifdef TOUCHINPUTS
+#ifdef VIRTUAL_KEYBOARD
 			if (I_KeyboardOnScreen())
 				return;
 #endif
@@ -16712,7 +16712,7 @@ static void M_HandleSetupMultiPlayer(INT32 choice)
 			break;
 
 		default:
-#ifdef TOUCHINPUTS
+#ifdef VIRTUAL_KEYBOARD
 			if (I_KeyboardOnScreen())
 				break;
 #endif
