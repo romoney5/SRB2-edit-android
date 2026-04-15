@@ -109,7 +109,8 @@ static fixed_t paldiv = 0;
   * \param	lump	Lump name to get data from
   * \return	fademask_t for lump
   */
-static fademask_t *F_GetFadeMask(UINT8 masknum, UINT8 scrnnum) {
+static fademask_t *F_GetFadeMask(UINT8 masknum, UINT8 scrnnum)
+{
 	static char lumpname[10] = "FADEmmss";
 	static fademask_t fm = {NULL,0,0,0,0,0};
 	lumpnum_t lumpnum;
@@ -117,7 +118,7 @@ static fademask_t *F_GetFadeMask(UINT8 masknum, UINT8 scrnnum) {
 	size_t lsize;
 	RGBA_t *pcolor;
 
-	if (masknum > 99 || scrnnum > 99)
+	if (masknum > 99 || scrnnum > 99 || (!cv_wipes.value && !marathonmode && !dedicated))
 		goto freemask;
 
 	sprintf(&lumpname[4], "%.2hu%.2hu", (UINT16)masknum, (UINT16)scrnnum);
@@ -432,6 +433,8 @@ static void F_DoColormapWipe(fademask_t *fademask, UINT8 *colormap)
   */
 void F_WipeStartScreen(void)
 {
+	if (rendermode == render_none)
+		return;
 #ifndef NOWIPE
 #ifdef HWRENDER
 	if(rendermode != render_soft)
@@ -449,6 +452,9 @@ void F_WipeStartScreen(void)
   */
 void F_WipeEndScreen(void)
 {
+	if (rendermode == render_none)
+		return;
+
 #ifndef NOWIPE
 #ifdef HWRENDER
 	if(rendermode != render_soft)

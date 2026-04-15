@@ -238,6 +238,9 @@ void M_SortServerList(void);
 // Draws a box with a texture inside as background for messages
 void M_DrawTextBox(INT32 x, INT32 y, INT32 width, INT32 boxlines);
 
+// Draw the TV static effect on unavailable map icons
+void M_DrawStaticBox(fixed_t x, fixed_t y, INT32 flags, fixed_t w, fixed_t h);
+
 // the function to show a message box typing with the string inside
 // string must be static (not in the stack)
 // routine is a function taking a INT32 in parameter
@@ -265,6 +268,9 @@ extern M_waiting_mode_t m_waiting_mode;
 
 // Called by linux_x/i_video_xshm.c
 void M_QuitResponse(INT32 ch);
+// "Return to MS"
+void M_ConnectMenu(INT32 choice); // Needed for exiting CL_VIEWSERVER
+void M_RejoinMenu(INT32 choice);
 
 // Determines whether to show a level in the list (platter version does not need to be exposed)
 boolean M_CanShowLevelInList(INT32 mapnum, INT32 gt);

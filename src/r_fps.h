@@ -48,6 +48,8 @@ typedef struct {
 	angle_t aim;
 	fixed_t cos;
 	fixed_t sin;
+	angle_t roll;
+	fixed_t fovadd;
 	mobj_t *mobj;
 } viewvars_t;
 
@@ -69,6 +71,9 @@ typedef struct {
 	fixed_t spriteyscale;
 	fixed_t spritexoffset;
 	fixed_t spriteyoffset;
+	boolean flipped;
+	fixed_t zdelta;
+	fixed_t ox, oy, oz, dx, dy; // ugh (fnf)
 } interpmobjstate_t;
 
 // Level interpolators
@@ -122,6 +127,7 @@ typedef struct levelinterpolator_s {
 	};
 } levelinterpolator_t;
 
+void R_InterpolateViewRollAngle(fixed_t frac);
 // Interpolates the current view variables (r_state.h) against the selected view context in R_SetViewContext
 void R_InterpolateView(fixed_t frac);
 // Buffer the current new views into the old views. Call once after each real tic.

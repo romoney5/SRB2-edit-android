@@ -356,7 +356,10 @@ static void D_Display(void)
 
 	// View morph
 	if (rendermode == render_soft && !splitscreen)
+	{
+		R_InterpolateViewRollAngle(rendertimefrac);
 		R_CheckViewMorph();
+	}
 
 	// Change the view size if needed
 	// Set by changing video mode or renderer
@@ -599,6 +602,7 @@ static void D_Display(void)
 			}
 			else
 				F_TitleScreenDrawer();
+			
 		}
 		else
 		{
@@ -643,6 +647,7 @@ static void D_Display(void)
 	// focus lost moved to M_Drawer
 
 	CON_Drawer();
+	ST_ReallyCoolAndUsefulGIFDrawer();
 
 	PS_STOP_TIMING(ps_uitime);
 
@@ -897,10 +902,10 @@ void D_SRB2Loop(void)
 					// This might actually be better suited inside G_Ticker or TryRunTics
 					for (tic_t chasecamtics = 0; chasecamtics < realtics; chasecamtics++)
 					{
-						if (splitscreen && camera2.chase)
+						if (splitscreen)
 							P_MoveChaseCamera(&players[secondarydisplayplayer], &camera2, false);
-						if (camera.chase)
-							P_MoveChaseCamera(&players[displayplayer], &camera, false);
+						
+						P_MoveChaseCamera(&players[displayplayer], &camera, false);
 					}
 					R_UpdateViewInterpolation();
 				}
@@ -1434,12 +1439,17 @@ void D_SRB2Main(void)
 	if (devparm)
 		CONS_Printf(M_GetText("Development mode ON.\n"));
 
+	// Init the joined IP table for quick rejoining of past games.
+	M_InitJoinedIPArray();
+
 #if 1
 #if !defined(__ANDROID__)
 	CONS_Printf("D_SetupHome()...\n");
 	D_SetupHome();
 #endif
 #endif
+
+	M_LoadJoinedIPs();	// load joined ips
 
 	// seed M_Random because it is necessary; seed P_Random for scripts that
 	// might want to use random numbers immediately at start
@@ -1448,15 +1458,15 @@ void D_SRB2Main(void)
 
 	P_SetRandSeed(M_RandomizedSeed());
 
-	if (M_CheckParm("-password") && M_IsNextParm())
-		D_SetPassword(M_GetNextParm());
-
 	// player setup menu colors must be initialized before
 	// any wad file is added, as they may contain colors themselves
 	M_InitPlayerSetupColors();
 
 	CONS_Printf("Z_Init(): Init zone memory allocation daemon. \n");
 	Z_Init();
+
+	if (M_CheckParm("-password") && M_IsNextParm())
+		D_SetPassword(M_GetNextParm());
 
 	clientGamedata = M_NewGameDataStruct();
 	serverGamedata = M_NewGameDataStruct();

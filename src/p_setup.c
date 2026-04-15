@@ -3416,6 +3416,35 @@ static inline float P_SegLengthFloat(seg_t *seg)
 }
 #endif
 
+
+/** Updates the light offset
+  *
+  * \param li Seg to update the light offsets of
+  */
+ void P_UpdateSegLightOffset(seg_t *li)
+ {
+	 const UINT8 contrast = 16;
+	 fixed_t extralight = 0;
+ 
+	 extralight = -((fixed_t)contrast*FRACUNIT) +
+		 FixedDiv(AngleFixed(R_PointToAngle2(0, 0,
+		 abs(li->v1->x - li->v2->x),
+		 abs(li->v1->y - li->v2->y))), 90*FRACUNIT) * ((fixed_t)contrast * 2);
+ 
+	 // Between -2 and 2 for software, -16 and 16 for hardware
+	 li->lightOffset = FixedFloor((extralight / 8) + (FRACUNIT / 2)) / FRACUNIT;
+ #ifdef HWRENDER
+	 li->hwLightOffset = FixedFloor(extralight + (FRACUNIT / 2)) / FRACUNIT;
+ #endif
+ }
+
+boolean P_ApplyLightOffset(UINT8 baselightlevel)
+{
+	// Don't apply light offsets at full bright or full dark.
+	return (baselightlevel < 255 && baselightlevel > 0);
+}
+ 
+
 static void P_InitializeSeg(seg_t *seg)
 {
 	if (seg->linedef)
@@ -3437,6 +3466,8 @@ static void P_InitializeSeg(seg_t *seg)
 	//Hurdler: 04/12/2000: for now, only used in hardware mode
 	seg->lightmaps = NULL; // list of static lightmap for this seg
 #endif
+
+	P_UpdateSegLightOffset(seg);
 
 	seg->polyseg = NULL;
 	seg->dontrenderme = false;
@@ -7874,7 +7905,8 @@ boolean P_LoadLevel(boolean fromnetsave, boolean reloadinggamestate)
 		G_StopMetalDemo();
 
 	// Clear CECHO messages
-	HU_ClearCEcho();
+	if(!reloadinggamestate)
+		HU_ClearCEcho();
 
 	if (mapheaderinfo[gamemap-1]->runsoc[0] != '#')
 		P_RunSOC(mapheaderinfo[gamemap-1]->runsoc);
@@ -7953,7 +7985,7 @@ boolean P_LoadLevel(boolean fromnetsave, boolean reloadinggamestate)
 
 	// Let's fade to black here
 	// But only if we didn't do the special stage wipe
-	if (rendermode != render_none && !(ranspecialwipe || reloadinggamestate))
+	if (!(ranspecialwipe || reloadinggamestate))
 		P_RunLevelWipe();
 
 	if (!(reloadinggamestate || titlemapinaction))
@@ -8477,7 +8509,13 @@ static boolean P_LoadAddon(UINT16 numlumps)
 boolean P_AddWadFile(const char *wadfilename)
 {
 	return D_CheckPathAllowed(wadfilename, "tried to add file") &&
-		P_LoadAddon(W_InitFile(wadfilename, FILEHANDLE_STANDARD, false, false));
+		P_LoadAddon(W_InitFile(wadfilename, FILEHANDLE_STANDARD, false, false, false));
+}
+
+boolean P_AddWadFileLocal(const char *wadfilename)
+{
+	return D_CheckPathAllowed(wadfilename, "tried to add file") &&
+		P_LoadAddon(W_InitFile(wadfilename, FILEHANDLE_STANDARD, false, false, true));
 }
 
 boolean P_AddFolder(const char *folderpath)

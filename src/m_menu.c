@@ -28,6 +28,7 @@
 #include "g_game.h"
 #include "g_input.h"
 #include "m_argv.h"
+#include "m_anigif.h"
 
 // Data.
 #include "sounds.h"
@@ -202,6 +203,11 @@ static fixed_t char_scroll = 0;
 
 static tic_t keydown = 0;
 
+// now THIS is cool!
+static tic_t gc_ralt_down = 0;
+static boolean addons_forcelocal = false; 
+
+// this.. is not
 #ifdef TOUCHINPUTS
 typedef void (*heldkeyroutine_t)(INT32 choice);
 static struct
@@ -385,10 +391,14 @@ static void M_StartSplitServerMenu(INT32 choice);
 static void M_StartServer(INT32 choice);
 static void M_ServerOptions(INT32 choice);
 static void M_StartServerMenu(INT32 choice);
-static void M_ConnectMenu(INT32 choice);
+void M_ConnectMenu(INT32 choice);
+void M_RejoinMenu(INT32 choice);
 static void M_ConnectMenuModChecks(INT32 choice);
+static void M_RejoinMenuModChecks(INT32 choice);
 static void M_Refresh(INT32 choice);
+static void M_RefreshRejoins(INT32 choice);
 static void M_Connect(INT32 choice);
+static void M_RejoinConnect(INT32 choice);
 static void M_ChooseRoom(INT32 choice);
 menu_t MP_MainDef;
 
@@ -501,6 +511,7 @@ static void M_ScreenshotOptions(INT32 choice);
 static void M_ScreenshotMenuTicker(void);
 static void M_EraseData(INT32 choice);
 
+static void M_LocalAddons(INT32 choice);
 static void M_Addons(INT32 choice);
 static void M_AddonsOptions(INT32 choice);
 static patch_t *addonsp[NUM_EXT+5];
@@ -539,6 +550,7 @@ static void M_DrawVideoMode(void);
 static void M_DrawColorMenu(void);
 static void M_DrawScreenshotMenu(void);
 static void M_DrawMonitorToggles(void);
+static void M_DrawRejoinMenu(void);
 static void M_DrawConnectMenu(void);
 static void M_DrawMPMainMenu(void);
 static void M_DrawRoomMenu(void);
@@ -792,6 +804,7 @@ typedef enum
 static menuitem_t MPauseMenu[] =
 {
 	{IT_STRING | IT_CALL,    NULL, "Add-ons...",                M_Addons,               8},
+	{IT_STRING | IT_CALL,    NULL, "Local Add-ons...",          M_LocalAddons,          8},
 	{IT_STRING | IT_SUBMENU, NULL, "Scramble Teams...",         &MISC_ScrambleTeamDef, 16},
 	{IT_STRING | IT_CALL,    NULL, "Emblem Hints...",           M_EmblemHints,         24},
 	{IT_STRING | IT_CALL,    NULL, "Switch Gametype/Level...",  M_MapChange,           32},
@@ -815,6 +828,7 @@ static menuitem_t MPauseMenu[] =
 typedef enum
 {
 	mpause_addons = 0,
+    mpause_localaddons,
 	mpause_scramble,
 	mpause_hints,
 	mpause_switchmap,
@@ -1175,13 +1189,30 @@ static menuitem_t MP_MainMenu[] =
 {
 	{IT_HEADER, NULL, "Join a game", NULL, 0},
 	{IT_STRING|IT_CALL,       NULL, "Server browser...",     M_ConnectMenuModChecks,          12},
-	{IT_STRING|IT_KEYHANDLER, NULL, "Specify server address:", M_HandleConnectIP,    22},
-	{IT_HEADER, NULL, "Host a game", NULL, 54},
-	{IT_STRING|IT_CALL,       NULL, "Internet/LAN...",       M_StartServerMenu,      66},
-	{IT_STRING|IT_CALL,       NULL, "Splitscreen...",        M_StartSplitServerMenu, 76},
-	{IT_HEADER, NULL, "Player setup", NULL, 94},
-	{IT_STRING|IT_CALL,       NULL, "Player 1...",           M_SetupMultiPlayer,    106},
-	{IT_STRING|IT_CALL,       NULL, "Player 2... ",          M_SetupMultiPlayer2,   116},
+	{IT_STRING|IT_KEYHANDLER, NULL, "Specify server address:", M_HandleConnectIP,    		  22},
+	{IT_STRING|IT_CALL,       NULL, "Rejoin previous servers...",     M_RejoinMenuModChecks,          48},
+	{IT_HEADER, NULL, "Host a game", NULL, 67}, // + 16
+	{IT_STRING|IT_CALL,       NULL, "Internet/LAN...",       M_StartServerMenu,      79},
+	{IT_STRING|IT_CALL,       NULL, "Splitscreen...",        M_StartSplitServerMenu, 89},
+	{IT_HEADER, NULL, "Player setup", NULL, 105},
+	{IT_STRING|IT_CALL,       NULL, "Player 1...",           M_SetupMultiPlayer,    117},
+	{IT_STRING|IT_CALL,       NULL, "Player 2... ",          M_SetupMultiPlayer2,   127},
+};
+
+static menuitem_t MP_RejoinMenu[] =
+{
+	{IT_HEADER, NULL, "Rejoin a server", NULL, 0},
+	// number of spaces must match NUMLOGIP
+	{IT_STRING|IT_CALL,       NULL, "Refresh",    M_RefreshRejoins,      12 + 30},
+	{IT_STRING | IT_SPACE, NULL, "",              M_RejoinConnect,          22 + 35},
+	{IT_STRING | IT_SPACE, NULL, "",              M_RejoinConnect,          34 + 35},
+	{IT_STRING | IT_SPACE, NULL, "",              M_RejoinConnect,          46 + 35},
+	{IT_STRING | IT_SPACE, NULL, "",              M_RejoinConnect,          58 + 35},
+	{IT_STRING | IT_SPACE, NULL, "",              M_RejoinConnect,          70 + 35},
+	{IT_STRING | IT_SPACE, NULL, "",              M_RejoinConnect,          82 + 35},
+	{IT_STRING | IT_SPACE, NULL, "",              M_RejoinConnect,          94 + 35},
+	{IT_STRING | IT_SPACE, NULL, "",              M_RejoinConnect,          106+ 35},
+	{IT_STRING | IT_SPACE, NULL, "",              M_RejoinConnect,          118+ 35},
 };
 
 static menuitem_t MP_ServerMenu[] =
@@ -1347,6 +1378,7 @@ static menuitem_t OP_ChangeControlsMenu[] =
 	{IT_CALL | IT_STRING2, NULL, "Pause / Run Retry", M_ChangeControl, GC_PAUSE      },
 	{IT_CALL | IT_STRING2, NULL, "Screenshot",            M_ChangeControl, GC_SCREENSHOT    },
 	{IT_CALL | IT_STRING2, NULL, "Toggle GIF Recording",  M_ChangeControl, GC_RECORDGIF     },
+	{IT_CALL | IT_STRING2, NULL, "Pause GIF Recording",   M_ChangeControl, GC_PAUSEGIF      },
 	{IT_CALL | IT_STRING2, NULL, "Open/Close Menu (ESC)", M_ChangeControl, GC_SYSTEMMENU    },
 	{IT_CALL | IT_STRING2, NULL, "Next Viewpoint",        M_ChangeControl, GC_VIEWPOINTNEXT },
 	{IT_CALL | IT_STRING2, NULL, "Prev Viewpoint",        M_ChangeControl, GC_VIEWPOINTPREV },
@@ -1524,6 +1556,7 @@ static menuitem_t OP_CameraOptionsMenu[] =
 
 	{IT_HEADER,            NULL, "Display Options", NULL, 60},
 	{IT_STRING  | IT_CVAR, NULL, "Crosshair", &cv_crosshair, 66},
+	{IT_STRING  | IT_CVAR, NULL, "Inverted Crosshair", &cv_crosshair_invert, 71},
 };
 
 static menuitem_t OP_Camera2OptionsMenu[] =
@@ -1542,6 +1575,7 @@ static menuitem_t OP_Camera2OptionsMenu[] =
 
 	{IT_HEADER,            NULL, "Display Options", NULL, 60},
 	{IT_STRING  | IT_CVAR, NULL, "Crosshair", &cv_crosshair2, 66},
+	{IT_STRING  | IT_CVAR, NULL, "Inverted Crosshair", &cv_crosshair2_invert, 71},
 };
 
 static menuitem_t OP_CameraExtendedOptionsMenu[] =
@@ -1572,6 +1606,7 @@ static menuitem_t OP_CameraExtendedOptionsMenu[] =
 
 	{IT_HEADER,            NULL, "Display Options", NULL, 120},
 	{IT_STRING  | IT_CVAR, NULL, "Crosshair", &cv_crosshair, 126},
+	{IT_STRING  | IT_CVAR, NULL, "Inverted Crosshair", &cv_crosshair_invert, 131},
 };
 
 static menuitem_t OP_Camera2ExtendedOptionsMenu[] =
@@ -1602,6 +1637,7 @@ static menuitem_t OP_Camera2ExtendedOptionsMenu[] =
 
 	{IT_HEADER,            NULL, "Display Options", NULL, 120},
 	{IT_STRING  | IT_CVAR, NULL, "Crosshair", &cv_crosshair2, 126},
+	{IT_STRING  | IT_CVAR, NULL, "Inverted Crosshair", &cv_crosshair2_invert, 131},
 };
 
 enum
@@ -1642,38 +1678,43 @@ static menuitem_t OP_VideoOptionsMenu[] =
 	{IT_STRING | IT_CVAR, NULL, "Show Powerups",             &cv_powerupdisplay,   76},
 	{IT_STRING | IT_CVAR, NULL, "Local ping display",		&cv_showping,			81}, // shows ping next to framerate if we want to.
 	{IT_STRING | IT_CVAR, NULL, "Show player names",         &cv_seenames,         86},
+	{IT_STRING | IT_CVAR, NULL, "Uppercase Menus",         &cv_menucaps,         91},
 
-	{IT_HEADER, NULL, "Console", NULL, 95},
-	{IT_STRING | IT_CVAR, NULL, "Background color",          &cons_backcolor,      101},
-	{IT_STRING | IT_CVAR, NULL, "Text Size",                 &cv_constextsize,    106},
+	{IT_HEADER, NULL, "Console", NULL, 100},
+	{IT_STRING | IT_CVAR, NULL, "Background color",          &cons_backcolor,      106},
+	{IT_STRING | IT_CVAR, NULL, "Text Size",                 &cv_constextsize,    111},
 
-	{IT_HEADER, NULL, "Chat", NULL, 115},
-	{IT_STRING | IT_CVAR, NULL, "Chat Mode",            		 	 &cv_consolechat,  121},
-	{IT_STRING | IT_CVAR | IT_CV_SLIDER, NULL, "Chat Box Width",    &cv_chatwidth,     126},
-	{IT_STRING | IT_CVAR | IT_CV_SLIDER, NULL, "Chat Box Height",   &cv_chatheight,    131},
-	{IT_STRING | IT_CVAR, NULL, "Message Fadeout Time",              &cv_chattime,    136},
-	{IT_STRING | IT_CVAR, NULL, "Chat Notifications",           	 &cv_chatnotifications,  141},
-	{IT_STRING | IT_CVAR, NULL, "Spam Protection",           		 &cv_chatspamprotection,  146},
-	{IT_STRING | IT_CVAR, NULL, "Chat background tint",           	 &cv_chatbacktint,  151},
+	{IT_HEADER, NULL, "Chat", NULL, 120},
+	{IT_STRING | IT_CVAR, NULL, "Chat Mode",            		 	 &cv_consolechat,  126},
+	{IT_STRING | IT_CVAR | IT_CV_SLIDER, NULL, "Chat Box Width",    &cv_chatwidth,     131},
+	{IT_STRING | IT_CVAR | IT_CV_SLIDER, NULL, "Chat Box Height",   &cv_chatheight,    136},
+	{IT_STRING | IT_CVAR, NULL, "Message Fadeout Time",              &cv_chattime,    141},
+	{IT_STRING | IT_CVAR, NULL, "Chat Notifications",           	 &cv_chatnotifications,  146},
+	{IT_STRING | IT_CVAR, NULL, "Spam Protection",           		 &cv_chatspamprotection,  151},
+	{IT_STRING | IT_CVAR, NULL, "Chat background tint",           	 &cv_chatbacktint,  156},
 
-	{IT_HEADER, NULL, "Android", NULL, 160},
-	{IT_STRING | IT_CVAR, NULL, "Lives HUD Position",        &cv_android_liveshudpos,166},
-	{IT_STRING | IT_CVAR, NULL, "Reduce Object Thinking",    &cv_android_thinkless,  171},
+	{IT_HEADER, NULL, "Android", NULL, 165},
+	{IT_STRING | IT_CVAR, NULL, "Lives HUD Position",        &cv_android_liveshudpos,171},
+	{IT_STRING | IT_CVAR, NULL, "Reduce Object Thinking",    &cv_android_thinkless,  176},
 
-	{IT_HEADER, NULL, "Level", NULL, 180},
-	{IT_STRING | IT_CVAR, NULL, "Draw Distance",             &cv_drawdist,        186},
-	{IT_STRING | IT_CVAR, NULL, "Weather Draw Dist.",        &cv_drawdist_precip, 191},
-	{IT_STRING | IT_CVAR, NULL, "NiGHTS Hoop Draw Dist.",    &cv_drawdist_nights, 196},
+	{IT_HEADER, NULL, "Level", NULL, 185},
+	{IT_STRING | IT_CVAR, NULL, "Draw Distance",             &cv_drawdist,        191},
+	{IT_STRING | IT_CVAR, NULL, "Weather Draw Dist.",        &cv_drawdist_precip, 196},
+	{IT_STRING | IT_CVAR, NULL, "NiGHTS Hoop Draw Dist.",    &cv_drawdist_nights, 201},
+	{IT_STRING | IT_CVAR, NULL, "Pitch/Roll Rotation",    	 &cv_pitchroll_rotation, 206},
+	{IT_STRING | IT_CVAR, NULL, "Ring Racers Screen Quakes", &cv_ringracers_quakes, 211},
+    {IT_STRING | IT_CVAR, NULL, "Screenshake Effects", &cv_earthquake, 216},
 
-	{IT_HEADER, NULL, "Diagnostic", NULL, 205},
-	{IT_STRING | IT_CVAR, NULL, "Show FPS",                  &cv_ticrate,         211},
-	{IT_STRING | IT_CVAR, NULL, "Clear Before Redraw",       &cv_homremoval,      216},
-	{IT_STRING | IT_CVAR, NULL, "Show \"FOCUS LOST\"",       &cv_showfocuslost,   221},
+	{IT_HEADER, NULL, "Diagnostic", NULL, 225},
+	{IT_STRING | IT_CVAR, NULL, "Show FPS",                  &cv_ticrate,         231},
+	{IT_STRING | IT_CVAR, NULL, "Clear Before Redraw",       &cv_homremoval,      236},
+	{IT_STRING | IT_CVAR, NULL, "Show \"FOCUS LOST\"",       &cv_showfocuslost,   241},
+	{IT_STRING | IT_CVAR, NULL, "Show Movie Info",           &cv_moviemodeinfo,   246},
 
 #ifdef HWRENDER
-	{IT_HEADER, NULL, "Renderer", NULL, 230},
-	{IT_CALL | IT_STRING, NULL, "OpenGL Options...",         M_OpenGLOptionsMenu, 236},
-	{IT_STRING | IT_CVAR, NULL, "FPS Cap",                   &cv_fpscap,          241},
+	{IT_HEADER, NULL, "Renderer", NULL, 255},
+	{IT_CALL | IT_STRING, NULL, "OpenGL Options...",         M_OpenGLOptionsMenu, 261},
+	{IT_STRING | IT_CVAR, NULL, "FPS Cap",                   &cv_fpscap,          266},
 #endif
 };
 
@@ -1757,19 +1798,20 @@ static menuitem_t OP_OpenGLOptionsMenu[] =
 	{IT_STRING|IT_CVAR,         NULL, "Texture filter",       &cv_glfiltermode,         61},
 	{IT_STRING|IT_CVAR,         NULL, "Anisotropic",          &cv_glanisotropicmode,    66},
 	{IT_STRING|IT_CVAR,         NULL, "Bit depth",            &cv_scr_depth,            71},
+	{IT_STRING|IT_CVAR,         NULL, "Render distance",      &cv_glrenderdistance,     76},
 
 #ifdef HAVE_GL_FRAMEBUFFER
-	{IT_HEADER, NULL, "Framebuffer", NULL, 80},
-	{IT_STRING|IT_CVAR,         NULL, "Framebuffer objects",  &cv_glframebuffer,        86},
-	{IT_STRING|IT_CVAR,         NULL, "Depth buffer quality", &cv_glrenderbufferdepth,  91},
+	{IT_HEADER, NULL, "Framebuffer", NULL, 85},
+	{IT_STRING|IT_CVAR,         NULL, "Framebuffer objects",  &cv_glframebuffer,        91},
+	{IT_STRING|IT_CVAR,         NULL, "Depth buffer quality", &cv_glrenderbufferdepth,  96},
 #endif
 
 #ifdef ALAM_LIGHTING
-	{IT_SUBMENU|IT_STRING,      NULL, "Lighting...",         &OP_OpenGLLightingDef,    100},
+	{IT_SUBMENU|IT_STRING,      NULL, "Lighting...",         &OP_OpenGLLightingDef,    105},
 #endif
 
 #if defined (_WINDOWS) && (!(defined (__unix__) || defined (UNIXCOMMON) || defined (HAVE_SDL)))
-	{IT_STRING|IT_CVAR,         NULL, "Fullscreen",          &cv_fullscreen,           105},
+	{IT_STRING|IT_CVAR,         NULL, "Fullscreen",          &cv_fullscreen,           110},
 #endif
 };
 
@@ -1871,6 +1913,8 @@ static menuitem_t OP_ScreenshotOptionsMenu[] =
 	{IT_STRING|IT_CVAR, NULL, "Downscaling",       &cv_gif_downscale,              95},
 	{IT_STRING|IT_CVAR, NULL, "Region Optimizing", &cv_gif_optimize,              100},
 	{IT_STRING|IT_CVAR, NULL, "Local Color Table", &cv_gif_localcolortable,       105},
+	{IT_STRING|IT_CVAR|IT_CV_SLIDER, NULL, "Max GIF Size (MB)",      &cv_gif_maxsize,  110},
+	{IT_STRING|IT_CVAR, NULL, "Keep recording when capped",      &cv_gif_rolling_buffer,  	  115},
 
 	{IT_STRING|IT_CVAR, NULL, "Downscaling",       &cv_apng_downscale,             95},
 	{IT_STRING|IT_CVAR, NULL, "Memory Level",      &cv_zlib_memorya,              100},
@@ -1887,9 +1931,9 @@ enum
 	op_movie_folder = 11,
 	op_screenshot_capture = 12,
 	op_screenshot_gif_start = 13,
-	op_screenshot_gif_end = 15,
-	op_screenshot_apng_start = 16,
-	op_screenshot_apng_end = 20,
+	op_screenshot_gif_end = 17,
+	op_screenshot_apng_start = 18,
+	op_screenshot_apng_end = 22,
 };
 
 static menuitem_t OP_EraseDataMenu[] =
@@ -2330,6 +2374,19 @@ menu_t MP_ConnectDef =
 	27,24,
 	0,
 	M_CancelConnect, NULL
+};
+
+menu_t MP_RejoinDef =
+{
+	MTREE2(MN_MP_MAIN, MN_MP_SERVER), 0,
+	"M_MULTI",
+	sizeof (MP_RejoinMenu)/sizeof (menuitem_t),
+	&MP_MainDef,
+	MP_RejoinMenu,
+	M_DrawRejoinMenu,
+	27,24,
+	0,
+	M_CancelConnect
 };
 
 menu_t MP_RoomDef =
@@ -5021,6 +5078,15 @@ boolean M_Responder(event_t *ev)
 				// added 5-2-98 remap virtual keys (mouse & joystick buttons)
 				switch (ch)
 				{
+                    case KEY_RALT:
+                        if (keydown == 1)
+                        {
+                            if (gc_ralt_down == 0)
+                                gc_ralt_down = 2;
+                            else
+                                gc_ralt_down = 0;
+                        }
+                        break;
 					case KEY_MOUSE1:
 					case KEY_JOY1:
 					case KEY_REMOTECENTER:
@@ -5180,8 +5246,7 @@ boolean M_Responder(event_t *ev)
 				Command_Manual_f();
 				return true;
 
-			case KEY_F2: // Empty
-				return true;
+			// F2 is now used for pausing movies
 
 			case KEY_F3: // Toggle HUD
 				CV_SetValue(&cv_showhud, !cv_showhud.value);
@@ -5420,6 +5485,14 @@ boolean M_Responder(event_t *ev)
 				G_ClearControlKeys(setupcontrols, currentMenu->menuitems[itemOn].alphaKey);
 				S_StartSound(NULL, sfx_shldls);
 				return true;
+			}
+
+			// stupid hardcoded hack
+			// delete servers from the rejoin menu
+			if (currentMenu == &MP_RejoinDef && itemOn >= 2)
+			{
+				if (M_RemoveJoinedIP(itemOn - 2))
+					S_StartSound(NULL, sfx_shldls);
 			}
 
 			if (routine && ((currentMenu->menuitems[itemOn].status & IT_TYPE) == IT_ARROWS
@@ -5662,6 +5735,7 @@ void M_StartControlPanel(void)
 	else // multiplayer
 	{
 		MPauseMenu[mpause_switchmap].status = IT_DISABLED;
+		MPauseMenu[mpause_localaddons].status = IT_STRING | IT_CALL;
 		MPauseMenu[mpause_addons].status = IT_DISABLED;
 		MPauseMenu[mpause_scramble].status = IT_DISABLED;
 		MPauseMenu[mpause_psetupsplit].status = IT_DISABLED;
@@ -5675,6 +5749,7 @@ void M_StartControlPanel(void)
 		{
 			MPauseMenu[mpause_switchmap].status = IT_STRING | IT_CALL;
 			MPauseMenu[mpause_addons].status = IT_STRING | IT_CALL;
+			MPauseMenu[mpause_localaddons].status = IT_DISABLED;
 			if (G_GametypeHasTeams())
 				MPauseMenu[mpause_scramble].status = IT_STRING | IT_SUBMENU;
 		}
@@ -6162,7 +6237,7 @@ void M_DrawTextBox(INT32 x, INT32 y, INT32 width, INT32 boxlines)
 //
 // Draw the TV static effect on unavailable map icons
 //
-static void M_DrawStaticBox(fixed_t x, fixed_t y, INT32 flags, fixed_t w, fixed_t h)
+void M_DrawStaticBox(fixed_t x, fixed_t y, INT32 flags, fixed_t w, fixed_t h)
 {
 	patch_t *patch = W_CachePatchName("LSSTATIC", PU_PATCH);
 	static fixed_t staticx = 0, staticy = 0; // Keep track of where we are across function calls
@@ -6401,9 +6476,9 @@ static void M_DrawGenericMenu(void)
 					cursory = y;
 
 				if ((currentMenu->menuitems[i].status & IT_DISPLAY)==IT_STRING)
-					V_DrawString(x, y, 0, currentMenu->menuitems[i].text);
+					V_DrawString(x, y, MENUCAPS, currentMenu->menuitems[i].text);
 				else
-					V_DrawString(x, y, V_YELLOWMAP, currentMenu->menuitems[i].text);
+					V_DrawString(x, y, V_YELLOWMAP|MENUCAPS, currentMenu->menuitems[i].text);
 
 				// Cvar specific handling
 				switch (currentMenu->menuitems[i].status & IT_TYPE)
@@ -6427,7 +6502,7 @@ static void M_DrawGenericMenu(void)
 								break;
 							default:
 								V_DrawRightAlignedString(BASEVIDWIDTH - x, y,
-									((cv->flags & CV_CHEAT) && !CV_IsSetToDefault(cv) ? V_REDMAP : V_YELLOWMAP), cv->string);
+									((cv->flags & CV_CHEAT) && !CV_IsSetToDefault(cv) ? V_REDMAP : V_YELLOWMAP)|MENUCAPS, cv->string);
 								if (i == itemOn)
 								{
 									V_DrawCharacter(BASEVIDWIDTH - x - 10 - M_CVarLongestValueWidth(cv, 0) - (skullAnimCounter/5), y,
@@ -6442,7 +6517,7 @@ static void M_DrawGenericMenu(void)
 					y += STRINGHEIGHT;
 					break;
 			case IT_STRING2:
-				V_DrawString(x, y, 0, currentMenu->menuitems[i].text);
+				V_DrawString(x, y, MENUCAPS, currentMenu->menuitems[i].text);
 				/* FALLTHRU */
 			case IT_DYLITLSPACE:
 				y += SMALLLINEHEIGHT;
@@ -6458,7 +6533,7 @@ static void M_DrawGenericMenu(void)
 					y = currentMenu->y+currentMenu->menuitems[i].alphaKey;
 				/* FALLTHRU */
 			case IT_TRANSTEXT2:
-				V_DrawString(x, y, V_TRANSLUCENT, currentMenu->menuitems[i].text);
+				V_DrawString(x, y, V_TRANSLUCENT|MENUCAPS, currentMenu->menuitems[i].text);
 				y += SMALLLINEHEIGHT;
 				break;
 			case IT_QUESTIONMARKS:
@@ -6490,7 +6565,7 @@ static void M_DrawGenericMenu(void)
 	{
 		V_DrawScaledPatch(currentMenu->x - 24, cursory, 0,
 			W_CachePatchName("M_CURSOR", PU_PATCH));
-		V_DrawString(currentMenu->x, cursory, V_YELLOWMAP, currentMenu->menuitems[itemOn].text);
+		V_DrawString(currentMenu->x, cursory, V_YELLOWMAP|MENUCAPS, currentMenu->menuitems[itemOn].text);
 	}
 }
 
@@ -6534,7 +6609,7 @@ static void M_DrawControlsDefMenu(void)
 	}
 
 #define TOUCHSCREENMENUDOWNSHIFT 10
-	V_DrawRightAlignedString(BASEVIDWIDTH - currentMenu->x, currentMenu->y + 80 + TOUCHSCREENMENUDOWNSHIFT, V_YELLOWMAP, PlaystyleNames[opt]);
+	V_DrawRightAlignedString(BASEVIDWIDTH - currentMenu->x, currentMenu->y + 80 + TOUCHSCREENMENUDOWNSHIFT, V_YELLOWMAP|MENUCAPS, PlaystyleNames[opt]);
 #undef TOUCHSCREENMENUDOWNSHIFT
 }
 
@@ -6610,9 +6685,9 @@ static void M_DrawGenericScrollMenu(void)
 			case IT_STRING:
 			case IT_WHITESTRING:
 				if (i != itemOn && (currentMenu->menuitems[i].status & IT_DISPLAY)==IT_STRING)
-					V_DrawString(x, y, 0, currentMenu->menuitems[i].text);
+					V_DrawString(x, y, MENUCAPS, currentMenu->menuitems[i].text);
 				else
-					V_DrawString(x, y, V_YELLOWMAP, currentMenu->menuitems[i].text);
+					V_DrawString(x, y, V_YELLOWMAP|MENUCAPS, currentMenu->menuitems[i].text);
 
 				// Cvar specific handling
 				switch (currentMenu->menuitems[i].status & IT_TYPE)
@@ -6650,7 +6725,7 @@ static void M_DrawGenericScrollMenu(void)
 								break;
 							default:
 								V_DrawRightAlignedString(BASEVIDWIDTH - x, y,
-									((cv->flags & CV_CHEAT) && !CV_IsSetToDefault(cv) ? V_REDMAP : V_YELLOWMAP), cv->string);
+									((cv->flags & CV_CHEAT) && !CV_IsSetToDefault(cv) ? V_REDMAP : V_YELLOWMAP)|MENUCAPS, cv->string);
 								if (i == itemOn)
 								{
 									V_DrawCharacter(BASEVIDWIDTH - x - 10 - M_CVarLongestValueWidth(cv, 0) - (skullAnimCounter/5), y,
@@ -6668,13 +6743,13 @@ static void M_DrawGenericScrollMenu(void)
 				{
 					case IT_PAIR:
 						V_DrawString(x, y,
-								V_TRANSLUCENT, currentMenu->menuitems[i].patch);
+								V_TRANSLUCENT|MENUCAPS, currentMenu->menuitems[i].patch);
 						V_DrawRightAlignedString(BASEVIDWIDTH - x, y,
-								V_TRANSLUCENT, currentMenu->menuitems[i].text);
+								V_TRANSLUCENT|MENUCAPS, currentMenu->menuitems[i].text);
 						break;
 					default:
 						V_DrawString(x, y,
-								V_TRANSLUCENT, currentMenu->menuitems[i].text);
+								V_TRANSLUCENT|MENUCAPS, currentMenu->menuitems[i].text);
 				}
 				break;
 			case IT_QUESTIONMARKS:
@@ -6708,9 +6783,9 @@ static void M_DrawPauseMenu(void)
 		M_DrawMapEmblems(gamemap, 272, 28, true);
 
 		if (mapheaderinfo[gamemap-1]->actnum != 0)
-			V_DrawString(40, 28, V_YELLOWMAP, va("%s %d", mapheaderinfo[gamemap-1]->lvlttl, mapheaderinfo[gamemap-1]->actnum));
+			V_DrawString(40, 28, V_YELLOWMAP|MENUCAPS, va("%s %d", mapheaderinfo[gamemap-1]->lvlttl, mapheaderinfo[gamemap-1]->actnum));
 		else
-			V_DrawString(40, 28, V_YELLOWMAP, mapheaderinfo[gamemap-1]->lvlttl);
+			V_DrawString(40, 28, V_YELLOWMAP|MENUCAPS, mapheaderinfo[gamemap-1]->lvlttl);
 
 		// Set up the detail boxes.
 		{
@@ -6821,14 +6896,14 @@ static void M_DrawPauseMenu(void)
 			{
 				case ET_SCORE:
 				case ET_NGRADE:
-					V_DrawString(56, 44 + (i*8), V_YELLOWMAP, "SCORE:");
+					V_DrawString(56, 44 + (i*8), V_YELLOWMAP|MENUCAPS, "Score:");
 					break;
 				case ET_TIME:
 				case ET_NTIME:
-					V_DrawString(56, 44 + (i*8), V_YELLOWMAP, "TIME:");
+					V_DrawString(56, 44 + (i*8), V_YELLOWMAP|MENUCAPS, "Time:");
 					break;
 				case ET_RINGS:
-					V_DrawString(56, 44 + (i*8), V_YELLOWMAP, "RINGS:");
+					V_DrawString(56, 44 + (i*8), V_YELLOWMAP|MENUCAPS, "Rings:");
 					break;
 			}
 			V_DrawRightAlignedString(284, 44 + (i*8), V_MONOSPACE, emblem_text[i]);
@@ -6887,9 +6962,9 @@ static void M_DrawCenteredMenu(void)
 					cursory = y;
 
 				if ((currentMenu->menuitems[i].status & IT_DISPLAY)==IT_STRING)
-					V_DrawCenteredString(x, y, 0, currentMenu->menuitems[i].text);
+					V_DrawCenteredString(x, y, MENUCAPS, currentMenu->menuitems[i].text);
 				else
-					V_DrawCenteredString(x, y, V_YELLOWMAP, currentMenu->menuitems[i].text);
+					V_DrawCenteredString(x, y, V_YELLOWMAP|MENUCAPS, currentMenu->menuitems[i].text);
 
 				// Cvar specific handling
 				switch(currentMenu->menuitems[i].status & IT_TYPE)
@@ -6927,7 +7002,7 @@ static void M_DrawCenteredMenu(void)
 					y += STRINGHEIGHT;
 					break;
 			case IT_STRING2:
-				V_DrawCenteredString(x, y, 0, currentMenu->menuitems[i].text);
+				V_DrawCenteredString(x, y, MENUCAPS, currentMenu->menuitems[i].text);
 				/* FALLTHRU */
 			case IT_DYLITLSPACE:
 				y += SMALLLINEHEIGHT;
@@ -6959,7 +7034,7 @@ static void M_DrawCenteredMenu(void)
 	{
 		V_DrawScaledPatch(x - V_StringWidth(currentMenu->menuitems[itemOn].text, 0)/2 - 24, cursory, 0,
 			W_CachePatchName("M_CURSOR", PU_PATCH));
-		V_DrawCenteredString(x, cursory, V_YELLOWMAP, currentMenu->menuitems[itemOn].text);
+		V_DrawCenteredString(x, cursory, V_YELLOWMAP|MENUCAPS, currentMenu->menuitems[itemOn].text);
 	}
 }
 
@@ -7389,9 +7464,9 @@ static boolean M_PrepareLevelPlatter(INT32 gt, boolean nextmappick)
 				if (headingisname)
 				{
 					if (actnum)
-						sprintf(levelselect.rows[row].mapnames[col], "ACT %d", actnum);
+						sprintf(levelselect.rows[row].mapnames[col], "Act %d", actnum);
 					else
-						sprintf(levelselect.rows[row].mapnames[col], "THE ACT");
+						sprintf(levelselect.rows[row].mapnames[col], "The Act");
 				}
 				else if (wide)
 				{
@@ -7445,7 +7520,7 @@ static boolean M_PrepareLevelPlatter(INT32 gt, boolean nextmappick)
 			if (!(mapheaderinfo[mapIterate]->levelflags & LF_NOZONE)
 				&& fastcmp(mapheaderinfo[mapIterate]->selectheading, mapheaderinfo[mapIterate]->lvlttl))
 			{
-				sprintf(levelselect.rows[headerRow].header + strlen(levelselect.rows[headerRow].header), " ZONE");
+				sprintf(levelselect.rows[headerRow].header + strlen(levelselect.rows[headerRow].header), " Zone");
 			}
 		}
 	}
@@ -7924,7 +7999,7 @@ TSNAVHANDLER(LevelPlatter)
 void M_DrawLevelPlatterHeader(INT32 y, const char *header, boolean headerhighlight, boolean allowlowercase)
 {
 	y += lsheadingheight - 12;
-	V_DrawString(19, y, (headerhighlight ? V_YELLOWMAP : 0)|(allowlowercase ? V_ALLOWLOWERCASE : 0), header);
+	V_DrawString(19, y, (headerhighlight ? V_YELLOWMAP : 0)|(allowlowercase ? V_ALLOWLOWERCASE : (MENUCAPS)), header);
 	y += 9;
 	V_DrawFill(19, y, 281, 1, (headerhighlight ? yellowmap[3] : 3));
 	V_DrawFill(300, y, 1, 1, 26);
@@ -7960,7 +8035,7 @@ static void M_DrawLevelPlatterWideMap(UINT8 row, UINT8 col, INT32 x, INT32 y, bo
 		((mapheaderinfo[map-1]->unlockrequired < 0)
 		? 159 : 63));
 
-	V_DrawString(x, y+50, (highlight ? V_YELLOWMAP : 0), levelselect.rows[row].mapnames[col]);
+	V_DrawString(x, y+50, (highlight ? V_YELLOWMAP : 0)|MENUCAPS, levelselect.rows[row].mapnames[col]);
 }
 
 static void M_DrawLevelPlatterMap(UINT8 row, UINT8 col, INT32 x, INT32 y, boolean highlight)
@@ -7992,9 +8067,9 @@ static void M_DrawLevelPlatterMap(UINT8 row, UINT8 col, INT32 x, INT32 y, boolea
 		? 159 : 63));
 
 	if (strlen(levelselect.rows[row].mapnames[col]) > 6) // "AERIAL GARDEN" vs "ACT 18" - "THE ACT" intentionally compressed
-		V_DrawThinString(x, y+50+1, (highlight ? V_YELLOWMAP : 0), levelselect.rows[row].mapnames[col]);
+		V_DrawThinString(x, y+50+1, (highlight ? V_YELLOWMAP : 0)|MENUCAPS, levelselect.rows[row].mapnames[col]);
 	else
-		V_DrawString(x, y+50, (highlight ? V_YELLOWMAP : 0), levelselect.rows[row].mapnames[col]);
+		V_DrawString(x, y+50, (highlight ? V_YELLOWMAP : 0)|MENUCAPS, levelselect.rows[row].mapnames[col]);
 }
 
 static void M_DrawLevelPlatterRow(UINT8 row, INT32 y)
@@ -8572,6 +8647,12 @@ static void M_Addons(INT32 choice)
 	M_SetupNextMenu(&MISC_AddonsDef);
 }
 
+static void M_LocalAddons(INT32 choice)
+{
+    addons_forcelocal = true;
+    M_Addons(choice);
+}
+
 #ifdef ENFORCE_WAD_LIMIT
 #define width 4
 #define vpadding 27
@@ -8777,6 +8858,7 @@ static void M_DrawAddons(void)
 	size_t t, b; // top and bottom item #s to draw in directory
 	const UINT8 *flashcol = NULL;
 	UINT8 hilicol;
+    boolean locally = (gc_ralt_down > 0 || addons_forcelocal);
 
 	// Android
 	INT32 sx, sy, sw, sh;
@@ -8789,12 +8871,20 @@ static void M_DrawAddons(void)
 		return;
 	}
 
-	if (Playing())
-		V_DrawCenteredString(BASEVIDWIDTH/2, 5, warningflags, "Adding files mid-game may cause problems.");
-	else
-		V_DrawCenteredString(BASEVIDWIDTH/2, 5, 0, LOCATIONSTRING1);
-			// (recommendedflags == V_SKYMAP ? LOCATIONSTRING2 : LOCATIONSTRING1)
-
+    if (!locally)
+    {
+        if (Playing())
+            V_DrawCenteredString(BASEVIDWIDTH/2, 5, warningflags, "Adding files mid-game may cause problems.");
+        else
+            V_DrawCenteredString(BASEVIDWIDTH/2, 5, MENUCAPS, LOCATIONSTRING1);
+                // (recommendedflags == V_SKYMAP ? LOCATIONSTRING2 : LOCATIONSTRING1)
+    }
+    else
+    {
+        V_DrawCenteredString(BASEVIDWIDTH/2, 5, V_ALLOWLOWERCASE,
+            va("Loading locally. %s", addons_forcelocal ? "" : "(R-ALT)")
+        );
+    }
 #ifdef ENFORCE_WAD_LIMIT
 	if (numwadfiles <= mainwads+1)
 		y = 0;
@@ -8816,14 +8906,26 @@ static void M_DrawAddons(void)
 
 	hilicol = 0; // white
 
+// 29 pixels of padding on both sides (58)
+// #define boxwidth (MAXSTRINGLENGTH*8+6)
+#define boxwidth ((vid.width / vid.dup) - 58)
+	x -= (boxwidth - (MAXSTRINGLENGTH*8+6))/2;
+
+	m = (BASEVIDHEIGHT - currentMenu->y + 2) - (y - 1);
+
+    // draw the local-addon-loading border first (duh)
+    if (locally)
+    {
+        V_DrawFill(x-22, y - 2, boxwidth + 2, m + 2, 159);
+    }
+
 	// draw the file path and the top white + black lines of the box
 	V_DrawString(x-21, (y - 16) + (lsheadingheight - 12), highlightflags|V_ALLOWLOWERCASE, M_AddonsHeaderPath());
 	V_DrawFill(x-21, (y - 16) + (lsheadingheight - 3), addonboxwidth, 1, hilicol);
 	V_DrawFill(x-21, (y - 16) + (lsheadingheight - 2), addonboxwidth, 1, 30);
 
-	m = (BASEVIDHEIGHT - currentMenu->y + 2) - (y - 1);
 	// addons menu back color
-	V_DrawFill(x-21, y - 1, addonboxwidth, m, 159);
+	V_DrawFill(x-21, y - 1, addonboxwidth, m, locally ? 157 : 159);
 
 	M_AddonsGetItems(&t, &i, &b, &m, ontouchscreen);
 
@@ -8837,7 +8939,7 @@ static void M_DrawAddons(void)
 
 	// draw up arrow that bobs up and down
 	if (!ontouchscreen && t != 0)
-		V_DrawString(19, y+4 - (skullAnimCounter/5), highlightflags, "\x1A");
+		V_DrawString(x - 34, y+4 - (skullAnimCounter/5), highlightflags, "\x1A");
 
 	// make the selection box flash yellow
 	if (skullAnimCounter < 4)
@@ -8851,7 +8953,7 @@ static void M_DrawAddons(void)
 		if (dirmenu[i])
 #define type (UINT8)(dirmenu[i][DIR_TYPE])
 		{
-			INT32 charsonside = 14;
+			INT32 charsonside = ((boxwidth - x) / 16) - 1;
 
 			if (type & EXT_LOADED)
 			{
@@ -8881,33 +8983,46 @@ static void M_DrawAddons(void)
 #undef type
 		y += 16;
 	}
+#undef boxwidth
 
 	// draw down arrow that bobs down and up
 	if (!ontouchscreen && b != sizedirmenu - 1)
-		V_DrawString(19, y-12 + (skullAnimCounter/5), highlightflags, "\x1B");
+		V_DrawString(x - 34, y-12 + (skullAnimCounter/5), highlightflags, "\x1B");
 
 	// draw search box
 	y = BASEVIDHEIGHT - currentMenu->y + 1;
 
-	M_DrawTextBox(x - (21 + 5), y, MAXSTRINGLENGTH, 1);
-	if (menusearch[0])
-		V_DrawString(x - 18, y + 8, V_ALLOWLOWERCASE, menusearch+1);
+	static INT32 tbox_width = ((MAXSTRINGLENGTH)*8 + 6);
+	INT32 textbox_x = (BASEVIDWIDTH/2) - tbox_width/2;
+	if (locally)
+	{
+		// V_DrawFill(x+5, y+5, width*8+6, boxlines*8+6, 159);
+		V_DrawFill(textbox_x - 1,  y + 4, (MAXSTRINGLENGTH)*8 + 8, 16, 159);   // outline
+		V_DrawFill(textbox_x,  y + 5, (MAXSTRINGLENGTH)*8 + 6, 14, 157);
+	}
 	else
-		V_DrawString(x - 18, y + 8, V_ALLOWLOWERCASE|V_TRANSLUCENT, "Type to search...");
+	{
+		M_DrawTextBox(textbox_x - 5, y, MAXSTRINGLENGTH, 1);
+	}
+
+	if (menusearch[0])
+		V_DrawString(textbox_x + 3, y + 8, V_ALLOWLOWERCASE, menusearch+1);
+	else
+		V_DrawString(textbox_x + 3, y + 8, V_ALLOWLOWERCASE|V_TRANSLUCENT, "Type to search...");
 	if (skullAnimCounter < 4)
-		V_DrawCharacter(x - 18 + V_StringWidth(menusearch+1, 0), y + 8,
+		V_DrawCharacter(textbox_x + 3 + V_StringWidth(menusearch+1, 0), y + 8,
 			'_' | 0x80, false);
 
 	// draw search icon
-	x -= (21 + 5 + 16);
-	V_DrawSmallScaledPatch(x, y + 4, (menusearch[0] ? 0 : V_TRANSLUCENT), addonsp[NUM_EXT+3]);
+	textbox_x -= (16 + 5);
+	V_DrawSmallScaledPatch(textbox_x, y + 4, (menusearch[0] ? 0 : V_TRANSLUCENT), addonsp[NUM_EXT+3]);
 
 	// draw save icon
-	x = BASEVIDWIDTH - x - 16;
-	V_DrawSmallScaledPatch(x, y + 4, (!usedCheats ? 0 : V_TRANSLUCENT), addonsp[NUM_EXT+4]);
+	textbox_x += tbox_width + 16 + 5;
+	V_DrawSmallScaledPatch(textbox_x, y + 4, (!usedCheats ? 0 : V_TRANSLUCENT), addonsp[NUM_EXT+4]);
 
 	if (modifiedgame)
-		V_DrawSmallScaledPatch(x, y + 4, 0, addonsp[NUM_EXT+2]);
+		V_DrawSmallScaledPatch(textbox_x, y + 4, 0, addonsp[NUM_EXT+2]);
 }
 
 static void M_AddonExec(INT32 ch)
@@ -9038,6 +9153,8 @@ static void M_HandleAddons(INT32 choice)
 #endif
 		M_HandleAddonsTextInput(choice);
 
+    boolean locally = (gc_ralt_down > 0 || addons_forcelocal);
+    
 	switch (choice)
 	{
 		case KEY_DOWNARROW:
@@ -9137,7 +9254,7 @@ static void M_HandleAddons(INT32 choice)
 						case EXT_KART:
 #endif
 						case EXT_PK3:
-							COM_BufAddText(va("addfile \"%s%s\"", menupath, dirmenu[dir_on[menudepthleft]]+DIR_STRING));
+							COM_BufAddText(va("%s \"%s%s\"", locally ? "addfilelocal" : "addfile", menupath, dirmenu[dir_on[menudepthleft]]+DIR_STRING));
 							break;
 						default:
 							S_StartSound(NULL, sfx_lose);
@@ -9157,6 +9274,8 @@ static void M_HandleAddons(INT32 choice)
 	}
 	if (exitmenu)
 	{
+        addons_forcelocal = false;
+        gc_ralt_down = 0;
 		closefilemenu(true);
 
 		// secrets disabled by addfile...
@@ -10450,7 +10569,7 @@ static void M_DrawSoundTest(void)
 		static fixed_t st_titl_scroll = -FRACUNIT;
 		const char* titl;
 		x = 16;
-		V_DrawString(x, 10, 0, "NOW PLAYING:");
+		V_DrawString(x, 10, MENUCAPS, "Now Playing:");
 		if (curplaying)
 		{
 			if (curplaying->alttitle[0])
@@ -11245,8 +11364,8 @@ static void M_DrawLoadGameData(void)
 			x += 2;
 			y += 1;
 			V_DrawString(x, y,
-				((savetodraw == saveSlotSelected) ? V_YELLOWMAP : 0),
-				"NO FILE");
+				((savetodraw == saveSlotSelected) ? V_YELLOWMAP : 0)|MENUCAPS,
+				"No File");
 			if (savetodraw == saveSlotSelected)
 				V_DrawFill(x, y+9, 80, 1, yellowmap[3]);
 			y += 11;
@@ -11254,9 +11373,9 @@ static void M_DrawLoadGameData(void)
 			M_DrawStaticBox(x, y, V_80TRANS, 80, 50);
 			y += 41;
 			if (ultimate_selectable)
-				V_DrawRightAlignedThinString(x + 79, y, V_REDMAP, "ULTIMATE.");
+				V_DrawRightAlignedThinString(x + 79, y, V_REDMAP|MENUCAPS, "Ultimate.");
 			else
-				V_DrawRightAlignedThinString(x + 79, y, V_GRAYMAP, "DON'T SAVE!");
+				V_DrawRightAlignedThinString(x + 79, y, V_GRAYMAP|MENUCAPS, "Don't Save!");
 
 			continue;
 		}
@@ -11315,8 +11434,8 @@ static void M_DrawLoadGameData(void)
 		x += 2;
 		y += 1;
 		V_DrawString(x, y,
-			((savetodraw == saveSlotSelected-1) ? V_YELLOWMAP : 0),
-			va("FILE %d", savetodraw+1));
+			((savetodraw == saveSlotSelected-1) ? V_YELLOWMAP : 0)|MENUCAPS,
+			va("File %d", savetodraw+1));
 		if (savetodraw == saveSlotSelected-1)
 				V_DrawFill(x, y+9, 80, 1, yellowmap[3]);
 		y += 11;
@@ -11348,23 +11467,23 @@ static void M_DrawLoadGameData(void)
 			y += 41;
 
 			if (savegameinfo[savetodraw].lives == -42)
-				V_DrawRightAlignedThinString(x + 79, y, V_GRAYMAP, "NEW GAME");
+				V_DrawRightAlignedThinString(x + 79, y, V_GRAYMAP|MENUCAPS, "New Game");
 			else if (savegameinfo[savetodraw].lives == -666)
 			{
 				if (savegameinfo[savetodraw].continuescore == -62)
 				{
-					V_DrawRightAlignedThinString(x + 79, y, V_REDMAP, "ADDON NOT LOADED");
+					V_DrawRightAlignedThinString(x + 79, y, V_REDMAP|MENUCAPS, "Addon Not Loaded");
 					V_DrawRightAlignedThinString(x + 79, y-10, V_REDMAP, savegameinfo[savetodraw].skinname);
 				}
 				else
 				{
-					V_DrawRightAlignedThinString(x + 79, y, V_REDMAP, "CAN'T LOAD!");
+					V_DrawRightAlignedThinString(x + 79, y, V_REDMAP|MENUCAPS, "Can't Load!");
 				}
 			}
 			else if (savegameinfo[savetodraw].gamemap & 8192)
-				V_DrawRightAlignedThinString(x + 79, y, V_GREENMAP, "CLEAR!");
+				V_DrawRightAlignedThinString(x + 79, y, V_GREENMAP|MENUCAPS, "Clear!");
 			else
-				V_DrawRightAlignedThinString(x + 79, y, V_YELLOWMAP, savegameinfo[savetodraw].levelname);
+				V_DrawRightAlignedThinString(x + 79, y, V_YELLOWMAP|MENUCAPS, savegameinfo[savetodraw].levelname);
 		}
 
 		if (savegameinfo[savetodraw].lives == -42)
@@ -11551,8 +11670,8 @@ static void M_DrawLoad(void)
 
 	if (usedCheats)
 	{
-		V_DrawCenteredThinString(BASEVIDWIDTH/2, 184, 0, "\x85WARNING:\x80 Cheats have been activated.");
-		V_DrawCenteredThinString(BASEVIDWIDTH/2, 192, 0, "Progress will not be saved.");
+		V_DrawCenteredThinString(BASEVIDWIDTH/2, 184, MENUCAPS, "\x85WARNING:\x80 Cheats have been activated.");
+		V_DrawCenteredThinString(BASEVIDWIDTH/2, 192, MENUCAPS, "Progress will not be saved.");
 	}
 }
 
@@ -13290,7 +13409,7 @@ void M_DrawTimeAttackMenu(void)
 		if (i == itemOn)
 			cursory = y;
 
-		V_DrawString(x, y, (dispstatus == IT_WHITESTRING) ? V_YELLOWMAP : 0 , currentMenu->menuitems[i].text);
+		V_DrawString(x, y, ((dispstatus == IT_WHITESTRING) ? V_YELLOWMAP : 0)|MENUCAPS , currentMenu->menuitems[i].text);
 
 		// Cvar specific handling
 		if ((currentMenu->menuitems[i].status & IT_TYPE) == IT_CVAR)
@@ -13303,7 +13422,7 @@ void M_DrawTimeAttackMenu(void)
 				soffset = 80;
 
 			// Should see nothing but strings
-			V_DrawString(BASEVIDWIDTH - x - soffset - V_StringWidth(cv->string, 0), y, V_YELLOWMAP, cv->string);
+			V_DrawString(BASEVIDWIDTH - x - soffset - V_StringWidth(cv->string, 0), y, V_YELLOWMAP|MENUCAPS, cv->string);
 			if (i == itemOn)
 			{
 				V_DrawCharacter(BASEVIDWIDTH - x - soffset - 10 - M_CVarLongestValueWidth(cv, 0) - (skullAnimCounter/5), y,
@@ -13316,7 +13435,7 @@ void M_DrawTimeAttackMenu(void)
 
 	// DRAW THE SKULL CURSOR
 	V_DrawScaledPatch(currentMenu->x - 24, cursory, 0, W_CachePatchName("M_CURSOR", PU_PATCH));
-	V_DrawString(currentMenu->x, cursory, V_YELLOWMAP, currentMenu->menuitems[itemOn].text);
+	V_DrawString(currentMenu->x, cursory, V_YELLOWMAP|MENUCAPS, currentMenu->menuitems[itemOn].text);
 
 	// Character face!
 	{
@@ -13464,7 +13583,7 @@ void M_DrawTimeAttackMenu(void)
 
 		ncv = (consvar_t *)SP_TimeAttackMenu[taplayer].itemaction;
 		V_DrawString(x, y + SP_TimeAttackMenu[taplayer].alphaKey, V_TRANSLUCENT, SP_TimeAttackMenu[taplayer].text);
-		V_DrawString(BASEVIDWIDTH - x - V_StringWidth(ncv->string, 0), y + SP_TimeAttackMenu[taplayer].alphaKey, V_YELLOWMAP|V_TRANSLUCENT, ncv->string);
+		V_DrawString(BASEVIDWIDTH - x - V_StringWidth(ncv->string, 0), y + SP_TimeAttackMenu[taplayer].alphaKey, V_YELLOWMAP|V_TRANSLUCENT|MENUCAPS, ncv->string);
 	}
 }
 
@@ -13571,7 +13690,7 @@ void M_DrawNightsAttackMenu(void)
 		if (i == itemOn)
 			cursory = y;
 
-		V_DrawString(x, y, (dispstatus == IT_WHITESTRING) ? V_YELLOWMAP : 0 , currentMenu->menuitems[i].text);
+		V_DrawString(x, y, ((dispstatus == IT_WHITESTRING) ? V_YELLOWMAP : 0)|MENUCAPS , currentMenu->menuitems[i].text);
 
 		// Cvar specific handling
 		if ((currentMenu->menuitems[i].status & IT_TYPE) == IT_CVAR)
@@ -13584,7 +13703,7 @@ void M_DrawNightsAttackMenu(void)
 				soffset = 80;
 
 			// Should see nothing but strings
-			V_DrawString(BASEVIDWIDTH - x - soffset - V_StringWidth(cv->string, 0), y, V_YELLOWMAP, cv->string);
+			V_DrawString(BASEVIDWIDTH - x - soffset - V_StringWidth(cv->string, 0), y, V_YELLOWMAP|MENUCAPS, cv->string);
 			if (i == itemOn)
 			{
 				V_DrawCharacter(BASEVIDWIDTH - x - soffset - 10 - M_CVarLongestValueWidth(cv, 0) - (skullAnimCounter/5), y,
@@ -13597,7 +13716,7 @@ void M_DrawNightsAttackMenu(void)
 
 	// DRAW THE SKULL CURSOR
 	V_DrawScaledPatch(currentMenu->x - 24, cursory, 0, W_CachePatchName("M_CURSOR", PU_PATCH));
-	V_DrawString(currentMenu->x, cursory, V_YELLOWMAP, currentMenu->menuitems[itemOn].text);
+	V_DrawString(currentMenu->x, cursory, V_YELLOWMAP|MENUCAPS, currentMenu->menuitems[itemOn].text); //is this necessary?
 
 	// Level record list
 	if (cv_nextmap.value)
@@ -14443,7 +14562,7 @@ void M_DrawMarathon(void)
 		if (i == itemOn)
 			cursory = y;
 
-		V_DrawString(x, y, (dispstatus == IT_WHITESTRING) ? V_YELLOWMAP : 0 , currentMenu->menuitems[i].text);
+		V_DrawString(x, y, ((dispstatus == IT_WHITESTRING) ? V_YELLOWMAP : 0)|MENUCAPS , currentMenu->menuitems[i].text);
 
 		cv = NULL;
 		cvstring = NULL;
@@ -14493,12 +14612,12 @@ void M_DrawMarathon(void)
 			if (cv == &cv_dummymarathon && cv->value == 1)
 			{
 				w = V_ThinStringWidth(cvstring, 0);
-				V_DrawThinString(BASEVIDWIDTH - x - soffset - w, y+1, flags, cvstring);
+				V_DrawThinString(BASEVIDWIDTH - x - soffset - w, y+1, flags|MENUCAPS, cvstring);
 			}
 			else
 			{
 				w = V_StringWidth(cvstring, 0);
-				V_DrawString(BASEVIDWIDTH - x - soffset - w, y, flags, cvstring);
+				V_DrawString(BASEVIDWIDTH - x - soffset - w, y, flags|MENUCAPS, cvstring);
 			}
 			if (i == itemOn)
 			{
@@ -14514,10 +14633,10 @@ void M_DrawMarathon(void)
 
 	// DRAW THE SKULL CURSOR
 	V_DrawScaledPatch(currentMenu->x - 24, cursory, 0, W_CachePatchName("M_CURSOR", PU_PATCH));
-	V_DrawString(currentMenu->x, cursory, V_YELLOWMAP, currentMenu->menuitems[itemOn].text);
+	V_DrawString(currentMenu->x, cursory, V_YELLOWMAP|MENUCAPS, currentMenu->menuitems[itemOn].text);
 
 	// Draw press ESC to exit string on main record attack menu
-	V_DrawString(104-72, 180, V_TRANSLUCENT, M_GetModeAttackExitString());
+	V_DrawString(104-72, 180, V_TRANSLUCENT|MENUCAPS, M_GetModeAttackExitString());
 }
 
 // ========
@@ -14639,14 +14758,26 @@ static void M_Connect(INT32 choice)
 	COM_BufAddText(va("connect node %d\n", serverlist[choice-FIRSTSERVERLINE + serverlistpage * SERVERS_PER_PAGE].node));
 }
 
+static void M_RejoinConnect(INT32 choice)
+{
+	// do not call menuexitfunc
+	M_ClearMenus(false);
+
+	UINT8 index = choice - 2;
+	if (!(joinedIPlist[index][0][0]))
+		return;
+
+	COM_BufAddText(va("connect rejoin %s\n", joinedIPlist[index][0]));
+}
+
 static void M_Refresh(INT32 choice)
 {
 	(void)choice;
 
 	// Display a little "please wait" message.
 	M_DrawTextBox(52, BASEVIDHEIGHT/2-10, 25, 3);
-	V_DrawCenteredString(BASEVIDWIDTH/2, BASEVIDHEIGHT/2, 0, "Searching for servers...");
-	V_DrawCenteredString(BASEVIDWIDTH/2, (BASEVIDHEIGHT/2)+12, 0, "Please wait.");
+	V_DrawCenteredString(BASEVIDWIDTH/2, BASEVIDHEIGHT/2, MENUCAPS, "Searching for servers...");
+	V_DrawCenteredString(BASEVIDWIDTH/2, (BASEVIDHEIGHT/2)+12, MENUCAPS, "Please wait.");
 	I_OsPolling();
 	I_UpdateNoBlit();
 	if (rendermode == render_soft)
@@ -14658,6 +14789,15 @@ static void M_Refresh(INT32 choice)
 
 	// first page of servers
 	serverlistpage = 0;
+}
+
+static void M_RefreshRejoins(INT32 choice)
+{
+	(void)choice;
+
+	// Clear joinedIPlist
+	M_InitJoinedIPArray();
+	M_LoadJoinedIPs();
 }
 
 static INT32 menuRoomIndex = 0;
@@ -14699,7 +14839,7 @@ static void M_DrawRoomMenu(void)
 	// use generic drawer for cursor, items and title
 	M_DrawGenericMenu();
 
-	V_DrawString(currentMenu->x - 16, currentMenu->y, V_YELLOWMAP, M_GetText("Select a room"));
+	V_DrawString(currentMenu->x - 16, currentMenu->y, V_YELLOWMAP|MENUCAPS, M_GetText("Select a room"));
 
 	if (m_waiting_mode == M_NOT_WAITING)
 	{
@@ -14722,9 +14862,78 @@ static void M_DrawRoomMenu(void)
 			waiting_message = "Checking for updates...";
 		else
 			waiting_message = "Fetching room info...";
-		V_DrawCenteredString(BASEVIDWIDTH/2, BASEVIDHEIGHT/2, 0, waiting_message);
-		V_DrawCenteredString(BASEVIDWIDTH/2, (BASEVIDHEIGHT/2)+12, 0, "Please wait.");
+		V_DrawCenteredString(BASEVIDWIDTH/2, BASEVIDHEIGHT/2, MENUCAPS, waiting_message);
+		V_DrawCenteredString(BASEVIDWIDTH/2, (BASEVIDHEIGHT/2)+12, MENUCAPS, "Please wait.");
 	}
+}
+
+static void M_DrawRejoinMenu(void)
+{
+	UINT16 i;
+	INT32 x = currentMenu->x;
+	INT32 y = currentMenu->y;
+	UINT8 index;
+
+	V_DrawFill(x - 2, y + (12+2), BASEVIDWIDTH - (x*2), 24, 159);
+	V_DrawString(x, y + (12+4), V_ALLOWLOWERCASE,
+		"Addresses of servers you join will");
+	V_DrawString(x, y + (22+4), V_ALLOWLOWERCASE,
+		"be saved here.");
+	M_DrawLevelPlatterHeader(y + (22+15 + 2), "", true, false);
+
+	for (i = 2; i < NUMLOGIP + 2; i++)
+		MP_RejoinMenu[i].status = IT_STRING | IT_SPACE;
+	
+	// now, iterate through our saved IPs
+	for (index = 0; index < NUMLOGIP; index++)
+	{
+		char str[MAX_LOGIP];
+		char str_ip[MAX_LOGIP];
+		boolean namepassed = false;
+		INT32 highlight = (itemOn == index + 2 ? V_YELLOWMAP : 0);
+
+		if (joinedIPlist[index][1][0])	// Try drawing server name
+		{
+			strlcpy(str, joinedIPlist[index][1], MAX_LOGIP);
+			namepassed = true;
+		}
+
+		if (joinedIPlist[index][0][0])
+		{
+			if (!namepassed)	// If that fails, get the address
+				strlcpy(str, joinedIPlist[index][0], MAX_LOGIP);
+			strlcpy(str_ip, joinedIPlist[index][0], MAX_LOGIP);
+		}
+		else if (!namepassed)
+		{
+			V_DrawFill(currentMenu->x - 2,
+				y + (22 + 35),
+				BASEVIDWIDTH - (x*2), 12,
+				V_TRANSLUCENT|((index & 1) ? 29 : 21)
+			);
+			V_DrawString(x, y + (22 + 35), V_GRAYMAP,
+				"---");
+			y += 12;
+			continue;
+		}
+
+		// min width is probably like 268px (sorry for shitty formatting)
+		V_DrawFill(currentMenu->x - 2,
+			y + (22 + 35),
+			BASEVIDWIDTH - (x*2), 12,
+			(itemOn == index + 2) ? 153 : ((index & 1) ? 159 : 156)
+		);
+		V_DrawString(x, y + (22 + 35), V_ALLOWLOWERCASE|highlight,
+			str);
+		V_DrawSmallString(x, y + (22 + 35) + 8, V_ALLOWLOWERCASE|highlight,
+			str_ip);
+		
+		MP_RejoinMenu[index + 2].status = IT_STRING | IT_CALL;
+		y += 12;
+	}
+
+
+	M_DrawGenericMenu();
 }
 
 static void M_DrawConnectMenu(void)
@@ -14742,20 +14951,20 @@ static void M_DrawConnectMenu(void)
 	// Room name
 	if (cv_masterserver_room_id.value < 0)
 		V_DrawRightAlignedString(BASEVIDWIDTH - currentMenu->x, currentMenu->y + MP_ConnectMenu[mp_connect_room].alphaKey,
-		                         V_YELLOWMAP, (itemOn == mp_connect_room) ? "<Select to change>" : "<Unlisted Mode>");
+		                         V_YELLOWMAP|MENUCAPS, (itemOn == mp_connect_room) ? "<Select to change>" : "<Unlisted Mode>");
 	else
 		V_DrawRightAlignedString(BASEVIDWIDTH - currentMenu->x, currentMenu->y + MP_ConnectMenu[mp_connect_room].alphaKey,
-		                         V_YELLOWMAP, room_list[menuRoomIndex].name);
+		                         V_YELLOWMAP|MENUCAPS, room_list[menuRoomIndex].name);
 
 	// Page num
 	V_DrawRightAlignedString(BASEVIDWIDTH - currentMenu->x, currentMenu->y + MP_ConnectMenu[mp_connect_page].alphaKey,
-	                         V_YELLOWMAP, va("%u of %d", serverlistpage+1, numPages));
+	                         V_YELLOWMAP|MENUCAPS, va("%u of %d", serverlistpage+1, numPages));
 
 	// Horizontal line!
 	V_DrawFill(1, currentMenu->y+40, 318, 1, 0);
 
 	if (serverlistcount <= 0)
-		V_DrawString(currentMenu->x,currentMenu->y+SERVERHEADERHEIGHT, 0, "No servers found");
+		V_DrawString(currentMenu->x,currentMenu->y+SERVERHEADERHEIGHT, MENUCAPS, "No servers found");
 	else
 	for (i = 0; i < min(serverlistcount - serverlistpage * SERVERS_PER_PAGE, SERVERS_PER_PAGE); i++)
 	{
@@ -14763,6 +14972,13 @@ static void M_DrawConnectMenu(void)
 		UINT32 globalflags = (serverlist[slindex].info.refusereason ? V_TRANSLUCENT : 0)
 			|((itemOn == FIRSTSERVERLINE+i) ? V_YELLOWMAP : 0)|V_ALLOWLOWERCASE;
 
+		// min width is probably like 268px (sorry for shitty formatting)
+		V_DrawFill(currentMenu->x - 3,
+			S_LINEY(i) - (i == 0 ? 3 : 0),
+			268 + 6, (i == 0 ? 15 : 12),
+			(itemOn == FIRSTSERVERLINE+i) ? 153 : ((i & 1) ? 159 : 156)
+		);
+		
 		V_DrawString(currentMenu->x, S_LINEY(i), globalflags, serverlist[slindex].info.servername);
 
 		// Don't use color flags intentionally, the global yellow color will auto override the text color code
@@ -14825,8 +15041,8 @@ static void M_DrawConnectMenu(void)
 	{
 		// Display a little "please wait" message.
 		M_DrawTextBox(52, BASEVIDHEIGHT/2-10, 25, 3);
-		V_DrawCenteredString(BASEVIDWIDTH/2, BASEVIDHEIGHT/2, 0, "Searching for servers...");
-		V_DrawCenteredString(BASEVIDWIDTH/2, (BASEVIDHEIGHT/2)+12, 0, "Please wait.");
+		V_DrawCenteredString(BASEVIDWIDTH/2, BASEVIDHEIGHT/2, MENUCAPS, "Searching for servers...");
+		V_DrawCenteredString(BASEVIDWIDTH/2, (BASEVIDHEIGHT/2)+12, MENUCAPS, "Please wait.");
 	}
 }
 
@@ -15028,13 +15244,14 @@ Check_new_version_thread (int *id)
 }
 #endif/*defined (MASTERSERVER) && defined (HAVE_THREADS)*/
 
-static void M_ConnectMenu(INT32 choice)
+void M_ConnectMenu(INT32 choice)
 {
 	(void)choice;
 	// modified game check: no longer handled
 	// we don't request a restart unless the filelist differs
 
 	// first page of servers
+	attemptingrejoin = false;
 	serverlistpage = 0;
 	if (cv_masterserver_room_id.value < 0)
 	{
@@ -15069,6 +15286,33 @@ static void M_ConnectMenuModChecks(INT32 choice)
 	}
 
 	M_ConnectMenu(-1);
+}
+
+// lol
+void M_RejoinMenu(INT32 choice)
+{
+	(void)choice;
+	// modified game check: no longer handled
+	// we don't request a restart unless the filelist differs
+
+	M_SetupNextMenu(&MP_RejoinDef);
+	itemOn = 1;
+	M_UpdateItemOn();
+	M_Refresh(0);
+}
+
+static void M_RejoinMenuModChecks(INT32 choice)
+{
+	(void)choice;
+	// okay never mind we want to COMMUNICATE to the player pre-emptively instead of letting them try and then get confused when it doesn't work
+
+	if (modifiedgame)
+	{
+		M_StartMessage(M_GetText("You have add-ons loaded.\nYou won't be able to join netgames!\n\nTo play online, restart the game\nand don't load any addons.\nSRB2 will automatically add\neverything you need when you join.\n\n(Press a key)\n"),M_RejoinMenu,MM_EVENTHANDLER);
+		return;
+	}
+
+	M_RejoinMenu(-1);
 }
 
 UINT32 roomIds[NUM_LIST_ROOMS];
@@ -15405,15 +15649,15 @@ static void M_DrawMPMainMenu(void)
 
 	// use generic drawer for cursor, items and title
 	M_DrawGenericMenu();
+	
+	V_DrawRightAlignedString(BASEVIDWIDTH-x, y+79,
+		((itemOn == 5) ? V_YELLOWMAP : 0)|MENUCAPS, va("(2-%d players)", MAXPLAYERS));
 
-	V_DrawRightAlignedString(BASEVIDWIDTH-x, y+66,
-		((itemOn == 4) ? V_YELLOWMAP : 0), va("(2-%d players)", MAXPLAYERS));
+	V_DrawRightAlignedString(BASEVIDWIDTH-x, y+89,
+		((itemOn == 6) ? V_YELLOWMAP : 0)|MENUCAPS, "(2 players)");
 
-	V_DrawRightAlignedString(BASEVIDWIDTH-x, y+76,
-		((itemOn == 5) ? V_YELLOWMAP : 0), "(2 players)");
-
-	V_DrawRightAlignedString(BASEVIDWIDTH-x, y+116,
-		((itemOn == 8) ? V_YELLOWMAP : 0), "(splitscreen)");
+	V_DrawRightAlignedString(BASEVIDWIDTH-x, y+127,
+		((itemOn == 9) ? V_YELLOWMAP : 0)|MENUCAPS, "(splitscreen)");
 
 	M_DrawConnectIP();
 }
@@ -17417,20 +17661,20 @@ static void M_Setup1PControlsMenu(INT32 choice)
 	//OP_ChangeControlsMenu[18+0].status = IT_HEADER;
 	//OP_ChangeControlsMenu[18+1].status = IT_SPACE;
 	// ...
-	OP_ChangeControlsMenu[18+2].status = IT_CALL|IT_STRING2;
-	OP_ChangeControlsMenu[18+3].status = IT_CALL|IT_STRING2;
-	OP_ChangeControlsMenu[18+4].status = IT_CALL|IT_STRING2;
-	OP_ChangeControlsMenu[18+5].status = IT_CALL|IT_STRING2;
-	OP_ChangeControlsMenu[18+6].status = IT_CALL|IT_STRING2;
+	OP_ChangeControlsMenu[19+2].status = IT_CALL|IT_STRING2;
+	OP_ChangeControlsMenu[19+3].status = IT_CALL|IT_STRING2;
+	OP_ChangeControlsMenu[19+4].status = IT_CALL|IT_STRING2;
+	OP_ChangeControlsMenu[19+5].status = IT_CALL|IT_STRING2;
+	OP_ChangeControlsMenu[19+6].status = IT_CALL|IT_STRING2;
 	//OP_ChangeControlsMenu[18+7].status = IT_CALL|IT_STRING2;
 	//OP_ChangeControlsMenu[18+8].status = IT_CALL|IT_STRING2;
-	OP_ChangeControlsMenu[18+9].status = IT_CALL|IT_STRING2;
+	OP_ChangeControlsMenu[19+9].status = IT_CALL|IT_STRING2;
 	// ...
-	OP_ChangeControlsMenu[28+0].status = IT_HEADER;
-	OP_ChangeControlsMenu[28+1].status = IT_SPACE;
+	OP_ChangeControlsMenu[29+0].status = IT_HEADER;
+	OP_ChangeControlsMenu[29+1].status = IT_SPACE;
 	// ...
-	OP_ChangeControlsMenu[28+2].status = IT_CALL|IT_STRING2;
-	OP_ChangeControlsMenu[28+3].status = IT_CALL|IT_STRING2;
+	OP_ChangeControlsMenu[29+2].status = IT_CALL|IT_STRING2;
+	OP_ChangeControlsMenu[29+3].status = IT_CALL|IT_STRING2;
 
 	OP_ChangeControlsDef.prevMenu = &OP_P1ControlsDef;
 	OP_ChangeControlsDef.menuid &= ~(((1 << MENUBITS) - 1) << MENUBITS); // remove second level
@@ -17449,20 +17693,20 @@ static void M_Setup2PControlsMenu(INT32 choice)
 	//OP_ChangeControlsMenu[18+0].status = IT_GRAYEDOUT2;
 	//OP_ChangeControlsMenu[18+1].status = IT_GRAYEDOUT2;
 	// ...
-	OP_ChangeControlsMenu[18+2].status = IT_GRAYEDOUT2;
-	OP_ChangeControlsMenu[18+3].status = IT_GRAYEDOUT2;
-	OP_ChangeControlsMenu[18+4].status = IT_GRAYEDOUT2;
-	OP_ChangeControlsMenu[18+5].status = IT_GRAYEDOUT2;
-	OP_ChangeControlsMenu[18+6].status = IT_GRAYEDOUT2;
+	OP_ChangeControlsMenu[19+2].status = IT_GRAYEDOUT2;
+	OP_ChangeControlsMenu[19+3].status = IT_GRAYEDOUT2;
+	OP_ChangeControlsMenu[19+4].status = IT_GRAYEDOUT2;
+	OP_ChangeControlsMenu[19+5].status = IT_GRAYEDOUT2;
+	OP_ChangeControlsMenu[19+6].status = IT_GRAYEDOUT2;
 	//OP_ChangeControlsMenu[18+7].status = IT_GRAYEDOUT2;
 	//OP_ChangeControlsMenu[18+8].status = IT_GRAYEDOUT2;
-	OP_ChangeControlsMenu[18+9].status = IT_GRAYEDOUT2;
+	OP_ChangeControlsMenu[19+9].status = IT_GRAYEDOUT2;
 	// ...
-	OP_ChangeControlsMenu[28+0].status = IT_GRAYEDOUT2;
-	OP_ChangeControlsMenu[28+1].status = IT_GRAYEDOUT2;
+	OP_ChangeControlsMenu[29+0].status = IT_GRAYEDOUT2;
+	OP_ChangeControlsMenu[29+1].status = IT_GRAYEDOUT2;
 	// ...
-	OP_ChangeControlsMenu[28+2].status = IT_GRAYEDOUT2;
-	OP_ChangeControlsMenu[28+3].status = IT_GRAYEDOUT2;
+	OP_ChangeControlsMenu[29+2].status = IT_GRAYEDOUT2;
+	OP_ChangeControlsMenu[29+3].status = IT_GRAYEDOUT2;
 
 	OP_ChangeControlsDef.prevMenu = &OP_P2ControlsDef;
 	OP_ChangeControlsDef.menuid &= ~(((1 << MENUBITS) - 1) << MENUBITS); // remove second level
@@ -17592,14 +17836,14 @@ static void M_DrawControl(void)
 	if (tutorialmode && tutorialgcs)
 	{
 		if ((gametic / TICRATE) % 2)
-			V_DrawCenteredString(BASEVIDWIDTH/2, 30, 0, "\202EXIT THE TUTORIAL TO CHANGE THE CONTROLS");
+			V_DrawCenteredString(BASEVIDWIDTH/2, 30, MENUCAPS, "\202Exit the Tutorial to change the controls");
 		else
-			V_DrawCenteredString(BASEVIDWIDTH/2, 30, 0, "EXIT THE TUTORIAL TO CHANGE THE CONTROLS");
+			V_DrawCenteredString(BASEVIDWIDTH/2, 30, MENUCAPS, "Exit the Tutorial to change the controls");
 	}
 	else
-		V_DrawCenteredString(BASEVIDWIDTH/2, 30, 0,
-		    (setupcontrols_secondaryplayer ? "SET CONTROLS FOR SECONDARY PLAYER" :
-		                                     "PRESS ENTER TO CHANGE, BACKSPACE TO CLEAR"));
+		V_DrawCenteredString(BASEVIDWIDTH/2, 30, MENUCAPS,
+		    (setupcontrols_secondaryplayer ? "Set controls for secondary player" :
+		                                     "Press Enter to change, Backspace to clear"));
 
 	if (i)
 		V_DrawString(currentMenu->x - 16, y-(skullAnimCounter/5), V_YELLOWMAP, "\x1A"); // up arrow
@@ -17616,29 +17860,33 @@ static void M_DrawControl(void)
 
 		if (currentMenu->menuitems[i].status == IT_CONTROL)
 		{
-			V_DrawString(x, y, ((i == itemOn) ? V_YELLOWMAP : 0), currentMenu->menuitems[i].text);
+			V_DrawFill(x - 3,y, (BASEVIDWIDTH-currentMenu->x) - x + 6, 8,
+				((i == itemOn) ? 153 : ((i & 1) ? 159 : 156))|V_TRANSLUCENT
+			);
+			V_DrawThinString(x, y + 1, ((i == itemOn) ? V_YELLOWMAP : 0)|V_ALLOWLOWERCASE, currentMenu->menuitems[i].text);
 			keys[0] = setupcontrols[currentMenu->menuitems[i].alphaKey][0];
 			keys[1] = setupcontrols[currentMenu->menuitems[i].alphaKey][1];
 
 			tmp[0] ='\0';
 			if (keys[0] == KEY_NULL && keys[1] == KEY_NULL)
 			{
-				strcpy(tmp, "---");
+				strcpy(tmp, "\x86---");
 			}
 			else
 			{
+				strcpy(tmp, "\x82");
 				if (keys[0] != KEY_NULL)
-					strcat (tmp, G_KeyNumToName (keys[0]));
+					strcat(tmp, G_KeyNumToName(keys[0]));
 
 				if (keys[0] != KEY_NULL && keys[1] != KEY_NULL)
-					strcat(tmp," or ");
+					strcat(tmp," \x86or \x82");
 
 				if (keys[1] != KEY_NULL)
-					strcat (tmp, G_KeyNumToName (keys[1]));
+					strcat(tmp, G_KeyNumToName(keys[1]));
 
 
 			}
-			V_DrawRightAlignedString(BASEVIDWIDTH-currentMenu->x, y, V_YELLOWMAP, tmp);
+			V_DrawRightAlignedString(BASEVIDWIDTH-currentMenu->x, y, V_ALLOWLOWERCASE, tmp);
 		}
 		/*else if (currentMenu->menuitems[i].status == IT_GRAYEDOUT2)
 			V_DrawString(x, y, V_TRANSLUCENT, currentMenu->menuitems[i].text);*/
@@ -17800,7 +18048,7 @@ static void M_DrawPlaystyleMenu(void)
 	for (i = 0; i < 4; i++)
 	{
 		if (i != 3)
-			V_DrawCenteredString((i+1)*BASEVIDWIDTH/4, 20, (i == playstyle_currentchoice) ? V_YELLOWMAP : 0, PlaystyleNames[i]);
+			V_DrawCenteredString((i+1)*BASEVIDWIDTH/4, 20, ((i == playstyle_currentchoice) ? V_YELLOWMAP : 0)|MENUCAPS, PlaystyleNames[i]);
 
 		if (i == playstyle_currentchoice)
 		{
@@ -17986,8 +18234,8 @@ static void M_DrawVideoMode(void)
 	// draw title
 	M_DrawMenuTitle();
 
-	V_DrawCenteredString(BASEVIDWIDTH/2, OP_VideoModeDef.y, V_YELLOWMAP, "Choose mode, reselect to change default");
-	V_DrawCenteredString(BASEVIDWIDTH/2, OP_VideoModeDef.y+8, V_YELLOWMAP, "Press F11 to toggle fullscreen");
+	V_DrawCenteredString(BASEVIDWIDTH/2, OP_VideoModeDef.y, V_YELLOWMAP|MENUCAPS, "Choose mode, reselect to change default");
+	V_DrawCenteredString(BASEVIDWIDTH/2, OP_VideoModeDef.y+8, V_YELLOWMAP|MENUCAPS, "Press F11 to toggle fullscreen");
 
 	row = 41;
 	col = OP_VideoModeDef.y + 24;
@@ -18010,13 +18258,13 @@ static void M_DrawVideoMode(void)
 	{
 		INT32 testtime = (vidm_testingmode/TICRATE) + 1;
 
-		V_DrawCenteredString(BASEVIDWIDTH/2, OP_VideoModeDef.y + 116, 0,
+		V_DrawCenteredString(BASEVIDWIDTH/2, OP_VideoModeDef.y + 116, MENUCAPS,
 			va("Previewing resolution %dx%d", vid.width, vid.height));
-		V_DrawCenteredString(BASEVIDWIDTH/2, OP_VideoModeDef.y + 138, 0,
+		V_DrawCenteredString(BASEVIDWIDTH/2, OP_VideoModeDef.y + 138, MENUCAPS,
 			"Press ENTER again to keep this resolution");
-		V_DrawCenteredString(BASEVIDWIDTH/2, OP_VideoModeDef.y + 150, 0,
+		V_DrawCenteredString(BASEVIDWIDTH/2, OP_VideoModeDef.y + 150, MENUCAPS,
 			va("Wait %d second%s", testtime, (testtime > 1) ? "s" : ""));
-		V_DrawCenteredString(BASEVIDWIDTH/2, OP_VideoModeDef.y + 158, 0,
+		V_DrawCenteredString(BASEVIDWIDTH/2, OP_VideoModeDef.y + 158, MENUCAPS,
 			"or press ESC to return");
 	}
 	else
@@ -18029,13 +18277,13 @@ static void M_DrawVideoMode(void)
 		V_DrawFill(BASEVIDWIDTH/2 - (width / 2), y1, width, 12, 159);
 		V_DrawFill(BASEVIDWIDTH/2 - (width / 2), y2, width, 20, 159);
 
-		V_DrawCenteredString(BASEVIDWIDTH/2, y1 + 2, 0,
+		V_DrawCenteredString(BASEVIDWIDTH/2, y1 + 2, MENUCAPS,
 			va("Current resolution is %dx%d", vid.width, vid.height));
-		V_DrawCenteredString(BASEVIDWIDTH/2, y2 + 2, (cv_fullscreen.value ? 0 : V_TRANSLUCENT),
+		V_DrawCenteredString(BASEVIDWIDTH/2, y2 + 2, (cv_fullscreen.value ? 0 : V_TRANSLUCENT)|MENUCAPS,
 			va("Default resolution is %c%dx%d",
 				!SCR_IsValidResolution(cv_scr_width.value, cv_scr_height.value) ? 0x85 : 0x80,
 				cv_scr_width.value, cv_scr_height.value));
-		V_DrawCenteredString(BASEVIDWIDTH/2, y2 + 2 + 8, (cv_fullscreen.value ? V_TRANSLUCENT : 0),
+		V_DrawCenteredString(BASEVIDWIDTH/2, y2 + 2 + 8, (cv_fullscreen.value ? V_TRANSLUCENT : 0)|MENUCAPS,
 			va("Windowed resolution is %c%dx%d",
 				!SCR_IsValidResolution(cv_scr_width_w.value, cv_scr_height_w.value) ? 0x85 : 0x80,
 				cv_scr_width_w.value, cv_scr_height_w.value));
@@ -18116,9 +18364,9 @@ static void M_DrawColorMenu(void)
 			case IT_STRING:
 			case IT_WHITESTRING:
 				if (i != itemOn && (currentMenu->menuitems[i].status & IT_DISPLAY)==IT_STRING)
-					V_DrawString(x, y, 0, currentMenu->menuitems[i].text);
+					V_DrawString(x, y, MENUCAPS, currentMenu->menuitems[i].text);
 				else
-					V_DrawString(x, y, V_YELLOWMAP, currentMenu->menuitems[i].text);
+					V_DrawString(x, y, V_YELLOWMAP|MENUCAPS, currentMenu->menuitems[i].text);
 
 				// Cvar specific handling
 				switch (currentMenu->menuitems[i].status & IT_TYPE)
@@ -18144,7 +18392,7 @@ static void M_DrawColorMenu(void)
 								break;
 							default:
 								V_DrawRightAlignedString(BASEVIDWIDTH - x, y,
-									((cv->flags & CV_CHEAT) && !CV_IsSetToDefault(cv) ? V_REDMAP : V_YELLOWMAP), cv->string);
+									((cv->flags & CV_CHEAT) && !CV_IsSetToDefault(cv) ? V_REDMAP : V_YELLOWMAP)|MENUCAPS, cv->string);
 								if (i == itemOn)
 								{
 									V_DrawCharacter(BASEVIDWIDTH - x - 10 - M_CVarLongestValueWidth(cv, 0) - (skullAnimCounter/5), y,
@@ -18158,7 +18406,7 @@ static void M_DrawColorMenu(void)
 					}
 					break;
 			case IT_TRANSTEXT:
-				V_DrawString(x, y, V_TRANSLUCENT, currentMenu->menuitems[i].text);
+				V_DrawString(x, y, V_TRANSLUCENT|MENUCAPS, currentMenu->menuitems[i].text);
 				break;
 			case IT_QUESTIONMARKS:
 				V_DrawString(x, y, V_TRANSLUCENT|V_OLDSPACING, M_CreateSecretMenuOption(currentMenu->menuitems[i].text));
@@ -18429,6 +18677,10 @@ void M_QuitResponse(INT32 ch)
 			I_FinishUpdate(); // Update the screen with the image Tails 06-19-2001
 			I_Sleep(cv_sleep.value);
 			I_UpdateTime(cv_timescale.value);
+			if (moviemode)
+				M_SaveFrame();
+			if (takescreenshot)
+				M_DoScreenShot();
 		}
 	}
 	android_data.prompt_leavegame = 0;

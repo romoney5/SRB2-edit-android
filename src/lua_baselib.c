@@ -33,6 +33,7 @@
 #include "b_bot.h" // B_UpdateBotleader
 #include "netcode/d_clisrv.h" // CL_RemovePlayer
 #include "i_system.h" // I_GetPreciseTime, I_GetPrecisePrecision
+#include "r_translation.h" // Translation functions
 
 #include "lua_script.h"
 #include "lua_libs.h"
@@ -475,6 +476,49 @@ static int lib_pRandomChance(lua_State *L)
 	return 1;
 }
 
+static int lib_mRandomFixed(lua_State *L)
+{
+	lua_pushfixed(L, M_RandomFixed());
+	return 1;
+}
+
+static int lib_mRandomByte(lua_State *L)
+{
+	lua_pushinteger(L, M_RandomByte());
+	return 1;
+}
+
+static int lib_mRandomKey(lua_State *L)
+{
+	INT32 a = (INT32)luaL_checkinteger(L, 1);
+
+	lua_pushinteger(L, M_RandomKey(a));
+	return 1;
+}
+
+static int lib_mRandomRange(lua_State *L)
+{
+	INT32 a = (INT32)luaL_checkinteger(L, 1);
+	INT32 b = (INT32)luaL_checkinteger(L, 2);
+
+	lua_pushinteger(L, M_RandomRange(a, b));
+	return 1;
+}
+
+// Macros.
+static int lib_mSignedRandom(lua_State *L)
+{
+	lua_pushinteger(L, M_SignedRandom());
+	return 1;
+}
+
+static int lib_mRandomChance(lua_State *L)
+{
+	fixed_t p = luaL_checkfixed(L, 1);
+	lua_pushboolean(L, M_RandomChance(p));
+	return 1;
+}
+
 // P_MAPUTIL
 ///////////////
 
@@ -723,6 +767,11 @@ static int lib_pSpawnLockOn(lua_State *L)
 		visual->flags2 |= MF2_DONTDRAW;
 		visual->drawonlyforplayer = player; // Hide it from the other player in splitscreen, and yourself when spectating
 		P_SetMobjStateNF(visual, state);
+
+		P_SetScale(visual, lockon->scale, false);
+		visual->destscale = lockon->destscale;
+		visual->old_scale = lockon->old_scale;
+
 	}
 	return 0;
 }
@@ -1874,6 +1923,26 @@ static int lib_pPlayerShouldUseSpinHeight(lua_State *L)
 	return 1;
 }
 
+static int lib_pGetLocalAiming(lua_State *L)
+{
+	player_t *player = *((player_t **)luaL_checkudata(L, 1, META_PLAYER));
+	INLEVEL
+	if (!player)
+		return LUA_ErrInvalid(L, "player_t");
+	lua_pushangle(L, P_GetLocalAiming(player));
+	return 1;
+}
+
+static int lib_pGetLocalAngle(lua_State *L)
+{
+	player_t *player = *((player_t **)luaL_checkudata(L, 1, META_PLAYER));
+	INLEVEL
+	if (!player)
+		return LUA_ErrInvalid(L, "player_t");
+	lua_pushangle(L, P_GetLocalAngle(player));
+	return 1;
+}
+
 // P_MAP
 ///////////
 
@@ -2872,7 +2941,12 @@ static int lib_pStartQuake(lua_State *L)
 	// These things are actually used in 2.1.
 	quake.intensity = q_intensity;
 	quake.time = q_time;
-	return 0;
+	quake.starttime = q_time;
+    if (quake.time > 1)
+	    quake.minus = quake.intensity / q_time;
+	else
+        quake.minus = 0;
+    return 0;
 }
 
 static int lib_evCrumbleChain(lua_State *L)
@@ -3232,6 +3306,51 @@ static int lib_rGetNameByColor(lua_State *L)
 	return 1;
 }
 
+// R_TRANSLATION
+////////////
+// Adds a custom translation without requiring the TRNSLATE lump
+static int lib_rCreateTranslation(lua_State *L)
+{
+	const char *name = luaL_checkstring(L, 1);
+	char **remaps = NULL;
+	UINT16 numremaps = 0;
+	
+	int args = lua_gettop(L);
+	for (UINT16 i = 2; i <= args; i++){
+		if (lua_isstring(L, i)) {
+			numremaps++;
+			remaps = Z_Realloc(remaps, sizeof(char *) * numremaps, PU_STATIC, NULL);
+
+			remaps[numremaps-1] = Z_StrDup(luaL_checkstring(L,i));
+		}
+	}
+
+	lua_pushboolean(L, R_MakeLuaTranslation(L, name, remaps, numremaps));
+
+	for (UINT16 i = 0; i < numremaps; i++)
+		Z_Free(remaps[i]);
+	Z_Free(remaps);
+
+	return 1;
+}
+
+// Removes a Lua translation
+static int lib_rRemoveTranslation(lua_State *L)
+{
+	const char *name = luaL_checkstring(L, 1);
+
+	return R_RemoveLuaTranslation(L, name);
+}
+
+// Checks for a translation
+static int lib_rTranslationExists(lua_State *L)
+{
+	const char *name = luaL_checkstring(L, 1);
+
+	lua_pushboolean(L, R_FindCustomTranslation(name) > -1);
+	return 1;
+}
+
 // S_SOUND
 ////////////
 static int GetValidSoundOrigin(lua_State *L, void **origin)
@@ -3280,7 +3399,7 @@ static int lib_sStartSound(lua_State *L)
 	if (!lua_isnil(L, 1))
 		if (!GetValidSoundOrigin(L, &origin))
 			return 0;
-	if (!player || P_IsLocalPlayer(player))
+	if (!player || (player == &players[displayplayer] || player == &players[secondarydisplayplayer]))
 	{
 		if (hud_running || hook_cmd_running)
 			origin = NULL;	// HUD rendering and CMD building startsound shouldn't have an origin, just remove it instead of having a retarded error.
@@ -4373,6 +4492,13 @@ static luaL_Reg lib[] = {
 	{"P_RandomRange",lib_pRandomRange},
 	{"P_SignedRandom",lib_pSignedRandom}, // MACRO
 	{"P_RandomChance",lib_pRandomChance}, // MACRO
+	
+	{"M_RandomFixed",lib_mRandomFixed},
+	{"M_RandomByte",lib_mRandomByte},
+	{"M_RandomKey",lib_mRandomKey},
+	{"M_RandomRange",lib_mRandomRange},
+	{"M_SignedRandom",lib_mSignedRandom}, // MACRO
+	{"M_RandomChance",lib_mRandomChance}, // MACRO
 
 	// p_maputil
 	{"P_AproxDistance",lib_pAproxDistance},
@@ -4486,6 +4612,8 @@ static luaL_Reg lib[] = {
 	{"P_DoFollowMobj",lib_pDoFollowMobj},
 	{"P_PlayerCanEnterSpinGaps",lib_pPlayerCanEnterSpinGaps},
 	{"P_PlayerShouldUseSpinHeight",lib_pPlayerShouldUseSpinHeight},
+    {"P_GetLocalAiming",lib_pGetLocalAiming},
+    {"P_GetLocalAngle",lib_pGetLocalAngle},
 
 	// p_map
 	{"P_CheckPosition",lib_pCheckPosition},
@@ -4592,6 +4720,11 @@ static luaL_Reg lib[] = {
 	{"R_GetColorByName", lib_rGetColorByName},
 	{"R_GetSuperColorByName", lib_rGetSuperColorByName},
 	{"R_GetNameByColor", lib_rGetNameByColor},
+
+	// r_translation
+	{"R_CreateTranslation", lib_rCreateTranslation},
+	{"R_RemoveTranslation", lib_rRemoveTranslation},
+	{"R_TranslationExists", lib_rTranslationExists},
 
 	// s_sound
 	{"S_StartSound",lib_sStartSound},

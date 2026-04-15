@@ -213,6 +213,7 @@ static char returnWadPath[256];
 #include "../filesrch.h"
 #include "endtxt.h"
 #include "sdlmain.h"
+#include "../m_anigif.h"
 
 #include "../i_joy.h"
 
@@ -508,6 +509,10 @@ static void I_ReportSignal(int num, int coredumped)
 	char sigttl[512] = "Process killed by signal: ";
 	const char *reportmsg = "\n\nTo help us figure out the cause, you can visit our official Discord server\nwhere you will find more instructions on how to submit a crash report.\n\nSorry for the inconvenience!";
 
+	// will this work??? is this safe?? Who knows
+	if (moviemode)
+		M_StopMovie();
+	
 	switch (num)
 	{
 //	case SIGINT:
@@ -585,7 +590,7 @@ static void I_ReportSignal(int num, int coredumped)
 
 #if SDL_VERSION_ATLEAST(2,0,14)
 	if (buttonid == 1)
-		SDL_OpenURL("https://www.srb2.org/discord");
+		SDL_OpenURL("https://discord.gg/aaY8p8nrBk");
 #endif
 }
 
@@ -741,12 +746,18 @@ static void I_StartupConsole(void)
 	if (framebuffer)
 		consolevent = SDL_FALSE;
 
+	if (M_CheckParm("-forceconsole"))
+		consolevent = SDL_TRUE;
+
 	if (!consolevent) return;
 
 	if (isatty(STDIN_FILENO)!=1)
 	{
 		I_OutputMsg("stdin is not a tty, tty console mode failed\n");
-		consolevent = SDL_FALSE;
+
+		if (!M_CheckParm("-forceconsole"))
+			consolevent = SDL_FALSE;
+
 		return;
 	}
 	memset(&tty_con, 0x00, sizeof(tty_con));
@@ -2422,7 +2433,10 @@ void I_Quit(void)
 	SDLforceUngrabMouse();
 	quiting = SDL_FALSE;
 	if (I_StoragePermission())
+	{
 		M_SaveConfig(NULL); //save game config, cvars..
+		M_SaveJoinedIPs(); // Not in dedicated because you shouldnt be able to connect there
+	}
 	D_SaveBan(); // save the ban list
 	G_SaveGameData(clientGamedata); // Tails 12-08-2002
 	//added:16-02-98: when recording a demo, should exit using 'q' key,
@@ -2433,6 +2447,9 @@ void I_Quit(void)
 	if (metalrecording)
 		G_StopMetalRecording(false);
 
+	if (moviemode)
+		M_StopMovie();
+	
 	D_QuitNetGame();
 	CL_AbortDownloadResume();
 	M_FreePlayerSetupColors();
@@ -2547,7 +2564,9 @@ void I_Error(const char *error, ...)
 		G_CheckDemoStatus();
 	if (metalrecording)
 		G_StopMetalRecording(false);
-
+	if (moviemode)
+		M_StopMovie();
+	
 	D_QuitNetGame();
 	CL_AbortDownloadResume();
 	M_FreePlayerSetupColors();

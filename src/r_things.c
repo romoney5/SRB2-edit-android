@@ -1013,9 +1013,7 @@ INT32 R_GetTranslationIndexForThing(mobj_t *mobj, skincolornum_t color)
 	if (color != SKINCOLOR_NONE)
 	{
 		// New colormap stuff for skins Tails 06-07-2002
-		if ((mobj->state-states == S_METALSONIC_DASH || mobj->state-states == S_METALSONIC_BOUNCE) && (((leveltime/2) & 1))) // Metal boss doing attack
-			skinnum = TC_DASHMODE;
-		else if (mobj->colorized)
+		if (mobj->colorized)
 			skinnum = TC_RAINBOW;
 		else if (mobj->player && mobj->player->dashmode >= DASHMODE_THRESHOLD
 			&& (mobj->player->charflags & SF_DASHMODE)
@@ -1828,7 +1826,7 @@ static void R_ProjectSprite(mobj_t *thing)
 	fixed_t gz = 0, gzt = 0;
 	INT32 heightsec, phs;
 	INT32 light = 0;
-	fixed_t this_scale;
+	fixed_t this_scale, highresscale;
 	fixed_t spritexscale, spriteyscale;
 
 	// rotsprite
@@ -2040,9 +2038,14 @@ static void R_ProjectSprite(mobj_t *thing)
 
 	if (thing->skin && ((skin_t *)thing->skin)->flags & SF_HIRES)
 	{
-		fixed_t highresscale = ((skin_t *)thing->skin)->highresscale;
-		spritexscale = FixedMul(spritexscale, highresscale);
-		spriteyscale = FixedMul(spriteyscale, highresscale);
+		fixed_t high_res = ((skin_t *)thing->skin)->highresscale;
+		spritexscale = FixedMul(spritexscale, high_res);
+		spriteyscale = FixedMul(spriteyscale, high_res);
+		highresscale = high_res;
+	}
+	else
+	{
+		highresscale = FRACUNIT;
 	}
 
 	if (spritexscale < 1 || spriteyscale < 1)
@@ -2060,8 +2063,8 @@ static void R_ProjectSprite(mobj_t *thing)
 		if ((thing->renderflags & RF_FLIPOFFSETS) && flip)
 			flipoffset = -1;
 
-		spr_offset += interp.spritexoffset * flipoffset;
-		spr_topoffset += interp.spriteyoffset * flipoffset;
+		spr_offset += FixedDiv(interp.spritexoffset, highresscale) * flipoffset;
+		spr_topoffset += FixedDiv(interp.spriteyoffset, highresscale) * flipoffset;
 	}
 
 	if (flip)
@@ -2298,6 +2301,15 @@ static void R_ProjectSprite(mobj_t *thing)
 
 			if (caster && !P_MobjWasRemoved(caster))
 			{
+				if (R_UsingFrameInterpolation() && !paused)
+				{
+					R_InterpolateMobjState(caster, rendertimefrac, &casterinterp);
+				}
+				else
+				{
+					R_InterpolateMobjState(caster, FRACUNIT, &casterinterp);
+				}
+
 				fixed_t floordiff;
 
 				if (R_UsingFrameInterpolation() && !paused)
@@ -2508,7 +2520,7 @@ static void R_ProjectSprite(mobj_t *thing)
 	else
 		vis->transmap = NULL;
 
-	if (R_ThingIsFullBright(oldthing) || oldthing->flags2 & MF2_SHADOW || thing->flags2 & MF2_SHADOW)
+	if (R_ThingIsFullBright(oldthing) || oldthing->flags2 & MF2_SHADOW || thing->flags2 & MF2_SHADOW || cv_fullbrite_hack.value)
 		vis->cut |= SC_FULLBRIGHT;
 	else if (R_ThingIsSemiBright(oldthing))
 		vis->cut |= SC_SEMIBRIGHT;
@@ -2781,6 +2793,12 @@ void R_AddSprites(sector_t *sec, INT32 lightlevel)
 	hoop_limit_dist = (fixed_t)(cv_drawdist_nights.value) << FRACBITS;
 	for (thing = sec->thinglist; thing; thing = thing->snext)
 	{
+		// do not render in skybox
+		if ((thing->renderflags & RF_HIDEINSKYBOX) && r_inskybox)
+		{
+			continue;
+		}
+
 		if (R_ThingWithinDist(thing, limit_dist, hoop_limit_dist))
 		{
 			const INT32 oldobjectsdrawn = objectsdrawn;
@@ -3114,6 +3132,8 @@ static void R_CreateDrawNodes(maskcount_t* mask, drawnode_t* head, boolean temps
 
 	for (rover = vsprsortedhead.prev; rover != &vsprsortedhead; rover = rover->prev)
 	{
+		const INT32 ontopflag = (rover->renderflags & RF_ALWAYSONTOP);
+		
 		if (rover->szt > vid.height || rover->sz < 0)
 			continue;
 
@@ -3121,6 +3141,25 @@ static void R_CreateDrawNodes(maskcount_t* mask, drawnode_t* head, boolean temps
 
 		for (r2 = head->next; r2 != head; r2 = r2->next)
 		{
+			if (ontopflag)
+			{
+				// Only sort behind other sprites; sorts in
+				// front of everything else.
+				if (!r2->sprite)
+				{
+					continue;
+				}
+
+				// Only sort behind other RF_ALWAYSONTOP sprites.
+				// This avoids sorting behind a sprite that is
+				// behind level geometry and thus sorting this
+				// one behind level geometry too.
+				if (r2->sprite->renderflags ^ ontopflag)
+				{
+					continue;
+				}
+			}
+
 			if (r2->plane)
 			{
 				fixed_t planeobjectz, planecameraz;
@@ -3465,6 +3504,16 @@ static void R_ClipVisSprite(vissprite_t *spr, INT32 x1, INT32 x2, portal_t* port
 	fixed_t		lowscale;
 	INT32		silhouette;
 
+	if (spr->renderflags & RF_ALWAYSONTOP)
+	{
+		for (x = x1; x <= x2; x++)
+		{
+			spr->clipbot[x] = (INT16)viewheight;
+			spr->cliptop[x] = (INT16)-1;
+		}
+		return;
+	}
+	
 	for (x = x1; x <= x2; x++)
 		spr->clipbot[x] = spr->cliptop[x] = -2;
 
@@ -3867,8 +3916,8 @@ void R_ThingOffsetOverlay(mobj_t *thing, fixed_t *x, fixed_t *y)
 	viewingangle = R_PointToAngle(*x, *y);
 
 	// Finally, offset the X and Y coordinates towards or away from the camera
-	*x += P_ReturnThrustX(thing, viewingangle, FixedMul(offset * (FRACUNIT/4), offsetscale));
-	*y += P_ReturnThrustY(thing, viewingangle, FixedMul(offset * (FRACUNIT/4), offsetscale));
+	*x += P_ReturnThrustX(thing, viewingangle, FixedMul(offset * (FRACUNIT/3), offsetscale));
+	*y += P_ReturnThrustY(thing, viewingangle, FixedMul(offset * (FRACUNIT/3), offsetscale));
 }
 
 //

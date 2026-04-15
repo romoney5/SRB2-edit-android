@@ -29,6 +29,7 @@ void ST_Ticker(boolean run);
 
 // Called by main loop.
 void ST_Drawer(void);
+void ST_ReallyCoolAndUsefulGIFDrawer(void);
 
 // Called when the console player is spawned on each level.
 void ST_Start(void);
@@ -58,6 +59,7 @@ void ST_drawWipeTitleCard(void);
 
 extern tic_t lt_ticker, lt_lasttic;
 extern tic_t lt_exitticker, lt_endtime;
+extern fixed_t lt_timefrac;
 
 // return if player a is in the same team as player b
 boolean ST_SameTeam(player_t *a, player_t *b);

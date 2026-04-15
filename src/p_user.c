@@ -3657,7 +3657,7 @@ static void P_DoClimbing(player_t *player)
 
 			for (think = thlist[THINK_MAIN].next; think != &thlist[THINK_MAIN]; think = think->next)
 			{
-				if (think->function.acp1 != (actionf_p1)T_Scroll)
+				if (think->function != (actionf_p1)T_Scroll)
 					continue;
 
 				scroller = (scroll_t *)think;
@@ -4553,10 +4553,13 @@ void P_DoJump(player_t *player, boolean soundandstate, boolean allowflip)
 		{
 			player->mo->momz = 9*FRACUNIT;
 			player->powers[pw_carry] = CR_NONE;
-			if (!(player->mo->tracer->flags & MF_MISSILE)) // Missiles remember their owner!
-				P_SetTarget(&player->mo->tracer->target, NULL);
-			P_SetTarget(&player->mo->tracer, NULL);
-		}
+            if (player->mo->tracer && !P_MobjWasRemoved(player->mo->tracer))
+            {
+                if (!(player->mo->tracer->flags & MF_MISSILE)) // Missiles remember their owner!
+                    P_SetTarget(&player->mo->tracer->target, NULL);
+                P_SetTarget(&player->mo->tracer, NULL);
+            }
+        }
 		else if (player->powers[pw_carry] == CR_ROPEHANG)
 		{
 			player->mo->momz = 12*FRACUNIT;
@@ -8866,18 +8869,14 @@ void P_MovePlayer(player_t *player)
 	if (cv_fovchange.value)
 	{
 		fixed_t speed;
-		const fixed_t runnyspeed = 20*FRACUNIT;
+		fixed_t runnyspeed = player->runspeed - 6*FRACUNIT;
 
 		speed = R_PointToDist2(player->rmomx, player->rmomy, 0, 0);
 
-		if (speed > player->normalspeed-5*FRACUNIT)
-			speed = player->normalspeed-5*FRACUNIT;
+		if (speed > player->normalspeed-2*FRACUNIT)
+			speed = player->normalspeed-2*FRACUNIT;
 
-		if (speed >= runnyspeed)
-			player->fovadd = speed-runnyspeed;
-		else
-			player->fovadd = 0;
-
+		player->fovadd += FixedMul((speed-runnyspeed) - player->fovadd, FRACUNIT/6);
 		if (player->fovadd < 0)
 			player->fovadd = 0;
 	}
@@ -9234,8 +9233,9 @@ void P_Earthquake(mobj_t *inflictor, mobj_t *source, fixed_t radius)
 	{
 		quake.epicenter = NULL;
 		quake.intensity = 8*inflictor->scale;
-		quake.time = 8;
+		quake.time = quake.starttime = 8;
 		quake.radius = scaledradius;
+		quake.minus = quake.intensity / quake.starttime;
 	}
 
 	P_RadiusAttack(inflictor, source, radius, 0, false);
@@ -9848,6 +9848,8 @@ consvar_t cv_cam2_rotspeed = CVAR_INIT ("cam2_rotspeed", "10", CV_SAVE|CV_ALLOWL
 consvar_t cv_cam2_turnmultiplier = CVAR_INIT ("cam2_turnmultiplier", "0.75", CV_FLOAT|CV_SAVE|CV_ALLOWLUA, multiplier_cons_t, NULL);
 consvar_t cv_cam2_orbit = CVAR_INIT ("cam2_orbit", "Off", CV_SAVE|CV_ALLOWLUA, CV_OnOff, NULL);
 consvar_t cv_cam2_adjust = CVAR_INIT ("cam2_adjust", "On", CV_SAVE|CV_ALLOWLUA, CV_OnOff, NULL);
+consvar_t cv_earthquake = CVAR_INIT("earthquake", "On", CV_SAVE|CV_CLIENT, CV_OnOff, NULL);
+
 
 // [standard vs simple][p1 or p2]
 consvar_t cv_cam_savedist[2][2] = {
@@ -9985,14 +9987,41 @@ boolean P_MoveChaseCamera(player_t *player, camera_t *thiscam, boolean resetcall
 
 	if (!(player->climbing || (player->powers[pw_carry] == CR_NIGHTSMODE) || player->playerstate == PST_DEAD || tutorialmode))
 	{
-		if (player->spectator) // force cam off for spectators
-			return true;
+		if (player->spectator || !thiscam->chase)
+		{
+			// set the values to the player's values so they can still be used
+			thiscam->x = player->mo->x;
+			thiscam->y = player->mo->y;
+			thiscam->z = player->viewz;
+			thiscam->momx = player->mo->momx;
+			thiscam->momy = player->mo->momy;
+			thiscam->momz = player->mo->momz;
 
-		if (!cv_chasecam.value && thiscam == &camera)
-			return true;
+			if (thiscam == &camera)
+			{
+				// when not spectating, use local angles
+				if (&players[displayplayer] == &players[consoleplayer]) {
+					thiscam->angle = localangle;
+					thiscam->aiming = localaiming;
+				}
+				else
+				{
+					thiscam->angle = players[displayplayer].cmd.angleturn << 16;
+					thiscam->aiming = players[displayplayer].cmd.aiming << 16;
+				}
+			} 
+			else if (thiscam == &camera2)
+			{
+				// i dont think secondarydisplayplayer changes, so we should be fine.
+				thiscam->angle = localangle2;
+				thiscam->aiming = localaiming2;
+			}
 
-		if (!cv_chasecam2.value && thiscam == &camera2)
+			thiscam->subsector = player->mo->subsector;
+			thiscam->floorz = player->mo->floorz;
+			thiscam->ceilingz = player->mo->ceilingz;
 			return true;
+		}
 	}
 
 	if (!thiscam->chase && !resetcalled)
@@ -10086,7 +10115,7 @@ boolean P_MoveChaseCamera(player_t *player, camera_t *thiscam, boolean resetcall
 		camheight += thiscam->height;
 
 	if (twodlevel || (mo->flags2 & MF2_TWOD))
-		angle = ANGLE_90;
+		angle = ANGLE_90 - ANG10;
 	else if (camstill || resetcalled || player->playerstate == PST_DEAD)
 		angle = thiscam->angle;
 	else if (player->powers[pw_carry] == CR_NIGHTSMODE) // NiGHTS Level
@@ -11488,6 +11517,8 @@ void P_DoTailsOverlay(player_t *player, mobj_t *tails)
 	tails->old_scale = player->mo->old_scale;
 	tails->radius = player->mo->radius;
 	tails->height = player->mo->height;
+	tails->pitch = player->mo->pitch;
+	tails->roll = player->mo->roll;
 	zoffs = FixedMul(zoffs, tails->scale);
 
 	if (player->mo->eflags & MFE_VERTICALFLIP)
@@ -12312,7 +12343,7 @@ void P_PlayerThink(player_t *player)
 	P_CheckUnderwaterAndSpaceTimer(player); // Display the countdown drown numbers!
 	P_CheckInvincibilityTimer(player); // Spawn Invincibility Sparkles
 
-#if 1
+#if 0
 	// "Blur" a bit when you have speed shoes and are going fast enough
 	if ((player->powers[pw_super] || player->powers[pw_sneakers]) && (player->speed + abs(player->mo->momz)) > FixedMul(20*FRACUNIT,player->mo->scale))
 	{
@@ -12686,7 +12717,7 @@ void P_PlayerAfterThink(player_t *player)
 		// camera may still move when guy is dead
 		//if (!netgame)
 		{
-			if (thiscam && thiscam->chase)
+			if (thiscam)
 				P_MoveChaseCamera(player, thiscam, false);
 		}
 		if (player->followmobj)
@@ -13016,6 +13047,9 @@ void P_PlayerAfterThink(player_t *player)
 				mo->momy = rock->momy;
 				mo->momz = 0;
 
+				mo->pitch = rock->pitch;
+				mo->roll = rock->roll;
+
 				if (player->panim == PA_IDLE && (mo->momx || mo->momy))
 				{
 					P_SetMobjState(player->mo, S_PLAY_WALK);
@@ -13126,9 +13160,9 @@ void P_PlayerAfterThink(player_t *player)
 				player->viewz = player->mo->z + player->mo->height - player->viewheight;
 			else
 				player->viewz = player->mo->z + player->viewheight;
-			if (server || addedtogame)
-				P_MoveChaseCamera(player, thiscam, false); // calculate the camera movement
 		}
+		if (server || addedtogame)
+			P_MoveChaseCamera(player, thiscam, false); // calculate the camera movement
 	}
 
 	// spectator invisibility and nogravity.
@@ -13215,6 +13249,17 @@ void P_ForceLocalAngle(player_t *player, angle_t angle)
 		localangle = angle;
 	else if (player == &players[secondarydisplayplayer])
 		localangle2 = angle;
+}
+
+// USED BY LUA ONLY!!
+angle_t P_GetLocalAiming(player_t *player)
+{
+	if (player == &players[consoleplayer])
+		return localaiming;
+	else if (player == &players[secondarydisplayplayer])
+		return localaiming2;
+	else
+		return 0;
 }
 
 boolean P_PlayerFullbright(player_t *player)

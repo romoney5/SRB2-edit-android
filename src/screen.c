@@ -53,6 +53,8 @@
 #include "ts_main.h" // touchfingers, NUMTOUCHFINGERS
 #endif
 
+static INT32 hu_pingdraw_nudge = 0;
+
 // --------------------------------------------
 // assembly or c drawer routines for 8bpp/16bpp
 // --------------------------------------------
@@ -229,7 +231,10 @@ void SCR_Startup(void)
 	V_Recalc();
 
 	CV_RegisterVar(&cv_ticrate);
+	CV_RegisterVar(&cv_tpscounter);
+	CV_RegisterVar(&cv_compactinfo);
 	CV_RegisterVar(&cv_constextsize);
+	CV_RegisterVar(&cv_menucaps);
 
 	V_SetPalette(0);
 }
@@ -500,6 +505,9 @@ INT32 SCR_GetModeForSize(INT32 w, INT32 h)
 	return -1;
 }
 
+static boolean ticsgraph[TICRATE];
+static tic_t lasttic;
+
 double averageFPS = 0.0f;
 
 #define USE_FPS_SAMPLES
@@ -545,31 +553,97 @@ void SCR_CalculateFPS(void)
 #endif
 }
 
+#define COMPACTTPS_NUDGE (35) // 27 from "XXX.XX" + 8 for spacing
 void SCR_DisplayTicRate(void)
 {
-	INT32 ticcntcolor = 0;
+	INT32 fpscntcolor = 0, ticcntcolor = 0;
 	const INT32 h = vid.height-(8*vid.dup);
 	UINT32 cap = R_GetFramerateCap();
 	double fps = round(averageFPS);
+	//tps code from srb2classic
+	INT32 vstep = (cv_ticrate.value ? -8 : 0);
+	tic_t i;
+	// ideally this can measure the tps of the server sending you the packets but oh well
+	// `gametic + (neededtic - gametic)` works fine enough for tps soooo 
+	tic_t ontic = (netgame && client && Playing()) ? (neededtic) : I_GetTime(); 	// chromaticpipe made happy
+	tic_t totaltics = 0;
 
 	if (gamestate == GS_NULL)
 		return;
 
 	if (cap > 0)
 	{
-		if (fps <= cap / 2.0) ticcntcolor = V_REDMAP;
-		else if (fps <= cap * 0.90) ticcntcolor = V_YELLOWMAP;
-		else ticcntcolor = V_GREENMAP;
+		if (fps <= cap / 2.0) fpscntcolor  = V_REDMAP;
+		else if (fps <= cap * 0.90) fpscntcolor  = V_YELLOWMAP;
+		else fpscntcolor  = V_GREENMAP;
 	}
 	else
 	{
-		ticcntcolor = V_GREENMAP;
+		fpscntcolor  = V_GREENMAP;
 	}
 
-	if (cv_ticrate.value == 2) // compact counter
+	for (i = lasttic + 1; i < TICRATE+lasttic && i < ontic; i++)
+		ticsgraph[i % TICRATE] = false;
+	
+	ticsgraph[ontic % TICRATE] = true;
+
+	for (i = 0;i < TICRATE;++i)
+		if (ticsgraph[i])
+			++totaltics;
+	
+	if (totaltics <= TICRATE/2)
+		ticcntcolor = V_REDMAP;
+	else if (totaltics >= TICRATE)
+		ticcntcolor = V_SKYMAP;
+
+	if (cv_compactinfo.value)
+	{
+		INT32 x = BASEVIDWIDTH - hu_pingdraw_nudge;
+
+		INT32 fpsnudge = 0;
+		if (cv_ticrate.value)
+		{
+			const char *fpsstr = va("%04.2f", averageFPS);
+			fpsnudge = max(V_ThinStringWidth(fpsstr,0) - COMPACTTPS_NUDGE + 2, 0);
+			V_DrawRightAlignedThinString(
+				x,
+				BASEVIDHEIGHT - 8,
+				fpscntcolor |V_USERHUDTRANS|V_SNAPTORIGHT|V_SNAPTOBOTTOM,
+				fpsstr
+			);
+		}
+
+		if (cv_tpscounter.value)
+		{
+			const char *tpsstr = va("%d", totaltics);
+			V_DrawRightAlignedThinString(
+				x - ((cv_ticrate.value) ? COMPACTTPS_NUDGE - fpsnudge : 0),
+				BASEVIDHEIGHT - 8,
+				ticcntcolor |V_USERHUDTRANS|V_SNAPTORIGHT|V_SNAPTOBOTTOM,
+				tpsstr
+			);
+		}
+		hu_pingdraw_nudge = 0;
+		lasttic = ontic;
+		return;
+	}
+
+	//cv_ticrate is actually fps lul
+ 	if (cv_ticrate.value == 3) // thin compact counter
+	{
+		const char *fpsstr = va("%04.2f", averageFPS);
+		//this FUCKING sucks
+		V_DrawThinString(
+			BASEVIDWIDTH - (V_ThinStringWidth(fpsstr,0)),
+			BASEVIDHEIGHT - 8,
+			fpscntcolor |V_USERHUDTRANS|V_SNAPTORIGHT|V_SNAPTOBOTTOM,
+			fpsstr // use averageFPS directly
+		);
+	}
+ 	else if (cv_ticrate.value == 2) // compact counter
 	{
 		V_DrawRightAlignedString(vid.width, h,
-			ticcntcolor|V_NOSCALESTART|V_USERHUDTRANS, va("%04.2f", averageFPS)); // use averageFPS directly
+			fpscntcolor|V_NOSCALESTART|V_USERHUDTRANS, va("%04.2f", averageFPS)); // use averageFPS directly
 	}
 	else if (cv_ticrate.value == 1) // full counter
 	{
@@ -587,20 +661,62 @@ void SCR_DisplayTicRate(void)
 		V_DrawString(vid.width - ((7 * 8 * vid.dup) + V_StringWidth("FPS: ", V_NOSCALESTART)), h,
 			V_YELLOWMAP|V_NOSCALESTART|V_USERHUDTRANS, "FPS:");
 		V_DrawString(vid.width - width, h,
+			fpscntcolor |V_NOSCALESTART|V_USERHUDTRANS, drawnstr);
+	}
+
+	// Draw TPS
+ 	if (cv_tpscounter.value == 3) // thin compact counter
+	{
+		const char *tpsstr = va("%d", totaltics);
+		//this FUCKING sucks
+		V_DrawThinString(
+			BASEVIDWIDTH - (V_ThinStringWidth(tpsstr,0)),
+			BASEVIDHEIGHT - 8 + vstep,
+			ticcntcolor|V_USERHUDTRANS|V_SNAPTORIGHT|V_SNAPTOBOTTOM,
+			tpsstr // use averageFPS directly
+		);
+	}
+ 	else if (cv_tpscounter.value == 2) // compact counter
+	{
+		V_DrawRightAlignedString(vid.width, h + (vstep*vid.dup),
+			ticcntcolor|V_NOSCALESTART|V_USERHUDTRANS, va("%d", totaltics)); // use averageFPS directly
+	}
+	else if (cv_tpscounter.value == 1) // full counter
+	{
+		const char *drawnstr = va("%d", totaltics);
+		INT32 width = V_StringWidth(drawnstr, V_NOSCALESTART);
+
+		V_DrawString(vid.width - ((7 * 8 * vid.dup) + V_StringWidth("TPS: ", V_NOSCALESTART)), h + (vstep*vid.dup),
+			V_YELLOWMAP|V_NOSCALESTART|V_USERHUDTRANS, "TPS:");
+		V_DrawString(vid.width - width, h + (vstep*vid.dup),
 			ticcntcolor|V_NOSCALESTART|V_USERHUDTRANS, drawnstr);
 	}
+	hu_pingdraw_nudge = 0;
+	lasttic = ontic;
 }
 
 void SCR_DisplayLocalPing(void)
 {
+	hu_pingdraw_nudge = 0;
 	UINT32 ping = playerpingtable[consoleplayer];	// consoleplayer's ping is everyone's ping in a splitnetgame :P
 	if (cv_showping.value == 1 || (cv_showping.value == 2 && servermaxping && ping > servermaxping))	// only show 2 (warning) if our ping is at a bad level
 	{
-		INT32 dispy = cv_ticrate.value ? 180 : 189;
-		HU_drawPing(307, dispy, ping, true, V_SNAPTORIGHT | V_SNAPTOBOTTOM);
+		INT32 dispy = 189;
+		if (!cv_compactinfo.value)
+		{
+			if (cv_ticrate.value)
+				dispy -= 9;
+			
+			// this is way too close to the captions for my liking but its whatever :p
+			if (cv_tpscounter.value)
+				dispy -= 9;
+
+			HU_drawPing(307, dispy, ping, true, V_SNAPTORIGHT | V_SNAPTOBOTTOM, consoleplayer, false);
+		}
+		else
+			hu_pingdraw_nudge = HU_drawPing(BASEVIDWIDTH-1, dispy + 2, ping, true, V_SNAPTORIGHT | V_SNAPTOBOTTOM, consoleplayer, true) + 3;
 	}
 }
-
 
 void SCR_ClosedCaptions(void)
 {
@@ -622,6 +738,8 @@ void SCR_ClosedCaptions(void)
 		 || (cv_powerupdisplay.value == 1 && !camera.chase))) // "First-person only"
 			basey -= 16;
 	}
+	else if (menuactive || gamestate == GS_WAITINGPLAYERS) // GS_WAITINGPLAYERS is the server view apparently
+		basey += 4;
 
 	for (i = 0; i < NUMCAPTIONS; i++)
 	{
@@ -643,13 +761,14 @@ void SCR_ClosedCaptions(void)
 
 		if (closedcaptions[i].b)
 		{
-			if (renderisnewtic)
+			if (renderisnewtic || (gamestate == GS_WAITINGPLAYERS)) // stupid hack to make captions scroll in server view
 				closedcaptions[i].b--;
 
 			if (closedcaptions[i].b) // If the caption hasn't reached its final destination...
 			{
 				y -= closedcaptions[i].b * 4 * FRACUNIT; // ...move it per tic...
-				y += (rendertimefrac % FRACUNIT) * 4; // ...and interpolate it per frame
+				if (cv_consoleinterp.value)
+					y += (rendertimefrac % FRACUNIT) * 4; // ...and interpolate it per frame
 				// We have to modulo it by FRACUNIT, so that it won't be a tic ahead with interpolation disabled
 				// Unlike everything else, captions are (intentionally) interpolated from T to T+1 instead of T-1 to T
 			}
@@ -665,7 +784,7 @@ void SCR_ClosedCaptions(void)
 		else
 			dot = ' ';
 
-		V_DrawRightAlignedStringAtFixed((BASEVIDWIDTH-20) * FRACUNIT, y, flags,
+		V_DrawRightAlignedThinStringAtFixed((BASEVIDWIDTH-20) * FRACUNIT, y, flags,
 			va("%c [%s]", dot, (closedcaptions[i].s->caption[0] ? closedcaptions[i].s->caption : closedcaptions[i].s->name)));
 	}
 }

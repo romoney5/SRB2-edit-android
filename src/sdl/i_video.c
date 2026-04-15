@@ -83,6 +83,7 @@
 #include "../lua_libs.h"
 #include "../lua_hook.h"
 #include "../netcode/d_netcmd.h"
+#include "../netcode/tic_command.h" // simulated_lag
 
 #include "sdlmain.h"
 
@@ -133,7 +134,6 @@ static void VidWaitChanged(void);
 
 // synchronize page flipping with screen refresh
 consvar_t cv_vidwait = CVAR_INIT ("vid_wait", "On", CV_SAVE | CV_CALL, CV_OnOff, VidWaitChanged);
-static consvar_t cv_stretch = CVAR_INIT ("stretch", "Off", CV_SAVE|CV_NOSHOWHELP, CV_OnOff, NULL);
 static consvar_t cv_alwaysgrabmouse = CVAR_INIT ("alwaysgrabmouse", "Off", CV_SAVE, CV_OnOff, NULL);
 
 UINT8 graphics_started = 0; // Is used in console.c and screen.c
@@ -1821,10 +1821,10 @@ void I_FinishUpdate(void)
 	if (cv_closedcaptioning.value)
 		SCR_ClosedCaptions();
 
-	if (cv_ticrate.value)
-		SCR_DisplayTicRate();
-
-	if (cv_showping.value && netgame && consoleplayer != serverplayer)
+	if (cv_showping.value && (
+		(netgame && consoleplayer != serverplayer)
+		|| (simulated_lag != 0 && consoleplayer == serverplayer && Playing())
+	))
 		SCR_DisplayLocalPing();
 
 #ifdef TOUCHINPUTS
@@ -1832,6 +1832,9 @@ void I_FinishUpdate(void)
 	if (touchscreenavailable && cv_showfingers.value && !(takescreenshot && !cv_touchscreenshots.value))
 		TS_DrawFingers();
 #endif
+
+	if (cv_ticrate.value || cv_tpscounter.value)
+		SCR_DisplayTicRate();
 
 	if (rendermode == render_soft && screens[0])
 	{
@@ -2379,7 +2382,6 @@ void I_StartupGraphics(void)
 	COM_AddCommand ("vid_width", VID_Command_Width_f, 0);
 	COM_AddCommand ("vid_height", VID_Command_Height_f, 0);
 	CV_RegisterVar (&cv_vidwait);
-	CV_RegisterVar (&cv_stretch);
 #ifdef DITHER
 	CV_RegisterVar (&cv_dither);
 #endif

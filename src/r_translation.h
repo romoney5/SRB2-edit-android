@@ -16,6 +16,7 @@
 #include "doomdef.h"
 
 #include "r_draw.h"
+#include "lua_script.h"
 
 typedef enum
 {
@@ -24,7 +25,8 @@ typedef enum
 	REMAP_ADD_COLOURISATION,
 	REMAP_ADD_DESATURATION,
 	REMAP_ADD_TINT,
-	REMAP_ADD_INVERT
+	REMAP_ADD_INVERT,
+	REMAP_BLANK
 } paletteremaptype_t;
 
 typedef struct
@@ -94,5 +96,7 @@ void R_ParseTrnslate(INT32 wadNum, UINT16 lumpnum);
 void R_LoadParsedTranslations(void);
 
 remaptable_t *R_GetBuiltInTranslation(SINT8 tc);
+int R_MakeLuaTranslation(lua_State *L, const char *inputname, char **remaps, UINT16 numremaps);
+int R_RemoveLuaTranslation(lua_State *L, const char *inputname);
 
 #endif

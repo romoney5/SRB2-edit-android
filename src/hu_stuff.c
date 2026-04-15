@@ -22,6 +22,7 @@
 #include "netcode/d_clisrv.h"
 #include "netcode/net_command.h"
 #include "netcode/gamestate.h"
+#include "netcode/tic_command.h"
 
 #include "g_game.h"
 #include "g_input.h"
@@ -115,6 +116,9 @@ static patch_t *nopingicon;
 
 // crosshair 0 = off, 1 = cross, 2 = angle, 3 = point, see m_menu.c
 static patch_t *crosshair[HU_CROSSHAIRS]; // 3 precached crosshair graphics
+
+// Show PMs (if host), yoinked from Classic.
+static consvar_t cv_showprivatemessages = CVAR_INIT ("hu_showprivatemessages", "Yes", CV_SAVE|CV_CLIENT|CV_NOSHOWHELP, CV_YesNo, NULL);
 
 // -------
 // protos.
@@ -212,7 +216,7 @@ void HU_LoadGraphics(void)
 
 	// For each font, set kerning, space width, character width and line spacing
 	HU_SetFontProperties(&hu_font,   0,  4,  8, 12);
-	HU_SetFontProperties(&tny_font,  0,  2,  4, 12);
+	HU_SetFontProperties(&tny_font,  0,  2,  6, 12);
 	HU_SetFontProperties(&cred_font, 0, 16, 16, 16);
 	HU_SetFontProperties(&lt_font,   0, 16, 20, 16);
 	HU_SetFontProperties(&ntb_font,  2,  4, 20, 21);
@@ -306,6 +310,7 @@ void HU_Init(void)
 	COM_AddCommand("sayto", Command_Sayto_f, COM_LUA);
 	COM_AddCommand("sayteam", Command_Sayteam_f, COM_LUA);
 	COM_AddCommand("csay", Command_CSay_f, COM_LUA);
+	CV_RegisterVar(&cv_showprivatemessages);
 	RegisterNetXCmd(XD_SAY, Got_Saycmd);
 
 	// set shift translation table
@@ -405,8 +410,11 @@ void HU_AddChatText(const char *text, boolean playsound)
 
 	if (OLDCHAT) // if we're using oldchat, print directly in console
 		CONS_Printf("%s\n", text);
-	else			// if we aren't, still save the message to log.txt
-		CON_LogMessage(va("%s\n", text));
+	else			// if we aren't, still save the message to log.txt	
+	{
+		CON_LogMessage(text);
+		CON_LogMessage("\n"); // Add newline. Don't use va for that, since `text` might be refering to va's buffer itself
+	}
 }
 
 /** Runs a say command, sending an ::XD_SAY message.
@@ -710,6 +718,8 @@ static void Got_Saycmd(UINT8 **p, INT32 playernum)
 	{
 		HU_SetCEchoDuration(5);
 		I_OutputMsg("Server message: ");
+		if (cv_showcsays.value)
+			CONS_Printf("CSAY: %s\n", msg);
 		HU_DoCEcho(msg);
 		return;
 	}
@@ -744,7 +754,8 @@ static void Got_Saycmd(UINT8 **p, INT32 playernum)
 	if (playernum == consoleplayer // By you
 	|| (target == -1 && ST_SameTeam(&players[consoleplayer], &players[playernum])) // To your team
 	|| target == 0 // To everyone
-	|| consoleplayer == target-1) // To you
+	|| consoleplayer == target-1 // To you
+	|| (cv_showprivatemessages.value && server)) // If enabled, show as server
 	{
 		const char *prefix = "", *cstart = "", *cend = "", *adminchar = "\x82~\x83", *remotechar = "\x82@\x83", *fmt2, *textcolor = "\x80";
 		char *tempchar = NULL;
@@ -813,6 +824,13 @@ static void Got_Saycmd(UINT8 **p, INT32 playernum)
 		}
 		else if (target > 0) // By you, to another player
 		{
+			if (cv_showprivatemessages.value && server)
+			{
+				HU_AddChatText(va("\x83[TO %s]<%s> %s", player_names[target-1], player_names[playernum], msg), cv_chatnotifications.value);
+				if (tempchar)
+					Z_Free(tempchar);
+				return;
+			}
 			// Use target's name.
 			dispname = player_names[target-1];
 			prefix = "\x82[TO]";
@@ -825,9 +843,9 @@ static void Got_Saycmd(UINT8 **p, INT32 playernum)
 		else // To your team
 		{
 			if (players[playernum].ctfteam == 1) // red
-				prefix = "\x85[TEAM]";
+				prefix = va("%s[TEAM]", GetChatColorFromSkinColor(skincolor_redteam));
 			else if (players[playernum].ctfteam == 2) // blue
-				prefix = "\x84[TEAM]";
+				prefix = va("%s[TEAM]", GetChatColorFromSkinColor(skincolor_blueteam));
 			else
 				prefix = "\x83"; // makes sure this doesn't implode if you sayteam on non-team gamemodes
 
@@ -1295,13 +1313,30 @@ void HU_CloseChat(boolean scroll_me_down)
 
 // 30/7/18: chaty is now the distance at which the lowest point of the chat will be drawn if that makes any sense.
 
-INT16 chatx = 13, chaty = 169; // let's use this as our coordinates
+// use cv_chat* vars
+// INT16 chatx = 13, chaty = 169; // let's use this as our coordinates
+static INT32 HU_GetChatSnapping(void)
+{
+	return (cv_chats1.value|cv_chats2.value);
+}
+
+//// 30/7/18: chaty is now the distance at which the lowest point of the chat will be drawn if that makes any sense.
+//if (mobilechat)
+//{
+//chaty = 64;
+//chatsnapflags = (V_SNAPTOTOP | V_SNAPTOLEFT);
+//}
+//else
+//{
+//chaty = 169;
+//chatsnapflags = (V_SNAPTOBOTTOM | V_SNAPTOLEFT);
+//}
 
 // HU_DrawMiniChat
 
 static void HU_drawMiniChat(void)
 {
-	INT32 x = chatx+2, y;
+	INT32 x = cv_chatx.value - 2, y;
 	INT32 chatheight = 0;
 	INT32 charwidth = 4, charheight = 6;
 	INT32 boxw = cv_chatwidth.value;
@@ -1313,7 +1348,7 @@ static void HU_drawMiniChat(void)
 
 	for (size_t i = chat_nummsg_min; i > 0; i--)
 	{
-		char *msg = V_ChatWordWrap(0, boxw-charwidth-2, V_SNAPTOBOTTOM|V_SNAPTOLEFT|V_ALLOWLOWERCASE|V_MONOSPACE, chat_mini[i-1]);
+		char *msg = V_ChatWordWrap(0, boxw-charwidth-2, HU_GetChatSnapping()|V_ALLOWLOWERCASE|V_MONOSPACE, chat_mini[i-1]);
 		for(size_t j = 0; msg[j]; j++) // iterate through msg
 		{
 			if (msg[j] == '\n') // get back down.
@@ -1346,14 +1381,14 @@ static void HU_drawMiniChat(void)
 			Z_Free(msg);
 	}
 
-	y = chaty - (chatheight + charheight);
+	y = cv_chaty.value - (chatheight + charheight);
 	prev_linereturn = false;
 
 	for (size_t i = 0; i < chat_nummsg_min; i++) // iterate through our hot messages
 	{
 		INT32 timer = ((cv_chattime.value*TICRATE)-chat_timers[i]) - cv_chattime.value*TICRATE+9; // see below...
 		INT32 transflag = (timer >= 0 && timer <= 9) ? (timer*V_10TRANS) : 0; // you can make bad jokes out of this one.
-		char *msg = V_ChatWordWrap(0, boxw-charwidth-2, V_SNAPTOBOTTOM|V_SNAPTOLEFT|V_ALLOWLOWERCASE|V_MONOSPACE, chat_mini[i]); // get the current message, and word wrap it.
+		char *msg = V_ChatWordWrap(0, boxw-charwidth-2, HU_GetChatSnapping()|V_ALLOWLOWERCASE|V_MONOSPACE, chat_mini[i]); // get the current message, and word wrap it.
 		UINT8 *colormap = NULL;
 
 		for(size_t j = 0; msg[j]; j++) // iterate through msg
@@ -1374,9 +1409,9 @@ static void HU_drawMiniChat(void)
 				prev_linereturn = false;
 
 				if (cv_chatbacktint.value) // on request of wolfy
-					V_DrawFillConsoleMap(x + dx + 2, y+dy, charwidth, charheight, 239|V_SNAPTOBOTTOM|V_SNAPTOLEFT);
+					V_DrawFillConsoleMap(x + dx + 2, y+dy, charwidth, charheight, 239|HU_GetChatSnapping());
 
-				V_DrawChatCharacter(x + dx + 2, y+dy, msg[j] |V_SNAPTOBOTTOM|V_SNAPTOLEFT|V_MONOSPACE|transflag, true, colormap);
+				V_DrawChatCharacter(x + dx + 2, y+dy, msg[j] |HU_GetChatSnapping()|V_MONOSPACE|transflag, true, colormap);
 				dx += charwidth;
 
 				if (dx >= boxw-charwidth-2)
@@ -1404,7 +1439,7 @@ static void HU_drawChatLog(INT32 offset)
 {
 	INT32 charwidth = 4, charheight = 6;
 	INT32 boxw = cv_chatwidth.value, boxh = cv_chatheight.value;
-	INT32 x = chatx+2, y, dx = 0, dy = 0;
+	INT32 x = cv_chatx.value, y, dx = 0, dy = 0;
 	UINT32 i = 0;
 	INT32 chat_topy, chat_bottomy;
 	boolean atbottom = false;
@@ -1424,9 +1459,9 @@ static void HU_drawChatLog(INT32 offset)
 #endif
 
 	if (mobilechat)
-		y = chaty + offset*charheight - (chat_scroll*charheight);
+		y = cv_chaty.value + offset*charheight - (chat_scroll*charheight);
 	else
-		y = chaty - offset*charheight - (chat_scroll*charheight) - boxh*charheight - 12;
+		y = cv_chaty.value - offset*charheight - (chat_scroll*charheight) - boxh*charheight - 12;
 
 #ifdef NETSPLITSCREEN
 	if (splitscreen)
@@ -1440,11 +1475,11 @@ static void HU_drawChatLog(INT32 offset)
 	chat_topy = y + chat_scroll*charheight;
 	chat_bottomy = chat_topy + boxh*charheight;
 
-	V_DrawFillConsoleMap(chatx, chat_topy, boxw, boxh*charheight +2, 239|V_SNAPTOBOTTOM|V_SNAPTOLEFT); // log box
+	V_DrawFillConsoleMap(cv_chatx.value, chat_topy, boxw, boxh*charheight +2, 239|HU_GetChatSnapping()); // log box
 
 	for (i=0; i<chat_nummsg_log; i++) // iterate through our chatlog
 	{
-		char *msg = V_ChatWordWrap(0, boxw-charwidth-2, V_SNAPTOBOTTOM|V_SNAPTOLEFT|V_ALLOWLOWERCASE|V_MONOSPACE, chat_log[i]); // get the current message, and word wrap it.
+		char *msg = V_ChatWordWrap(0, boxw-charwidth-2, HU_GetChatSnapping()|V_ALLOWLOWERCASE|V_MONOSPACE, chat_log[i]); // get the current message, and word wrap it.
 		UINT8 *colormap = NULL;
 		for(size_t j = 0; msg[j]; j++) // iterate through msg
 		{
@@ -1466,7 +1501,7 @@ static void HU_drawChatLog(INT32 offset)
 				if (msg[j] >= FONTSTART)
 				{
 					if ((y+dy+2 >= chat_topy) && (y+dy < (chat_bottomy)))
-						V_DrawChatCharacter(x + dx + 2, y+dy+2, msg[j] |V_SNAPTOBOTTOM|V_SNAPTOLEFT|V_MONOSPACE, true, colormap);
+						V_DrawChatCharacter(x + dx + 2, y+dy+2, msg[j] |HU_GetChatSnapping()|V_MONOSPACE, true, colormap);
 
 					dx += charwidth;
 				}
@@ -1500,9 +1535,9 @@ static void HU_drawChatLog(INT32 offset)
 
 	// draw arrows to indicate that we can (or not) scroll, accounting for Y = -1 offset in tinyfont
 	if (chat_scroll > 0)
-		V_DrawThinString(chatx-8, ((justscrolledup) ? (chat_topy-1) : (chat_topy)) - 1, V_SNAPTOBOTTOM | V_SNAPTOLEFT | V_YELLOWMAP, "\x1A"); // up arrow
+		V_DrawThinString(cv_chatx.value-8, ((justscrolledup) ? (chat_topy-1) : (chat_topy)) - 1, HU_GetChatSnapping() | V_YELLOWMAP, "\x1A"); // up arrow
 	if (chat_scroll < chat_maxscroll)
-		V_DrawThinString(chatx-8, chat_bottomy-((justscrolleddown) ? 5 : 6) - 1, V_SNAPTOBOTTOM | V_SNAPTOLEFT | V_YELLOWMAP, "\x1B"); // down arrow
+		V_DrawThinString(cv_chatx.value-8, chat_bottomy-((justscrolleddown) ? 5 : 6) - 1, HU_GetChatSnapping() | V_YELLOWMAP, "\x1B"); // down arrow
 
 	justscrolleddown = justscrolledup = false;
 }
@@ -1517,8 +1552,8 @@ static void HU_DrawChat(void)
 {
 	INT32 charwidth = 4, charheight = 6;
 	INT32 boxw = cv_chatwidth.value;
-	INT32 t = 0, c = 0, y = chaty - (typelines*charheight);
-	UINT32 i = 0, saylen = strlen(w_chat); // You learn new things everyday!
+	INT32 t = 0, c = 0, y = cv_chaty.value - (typelines*charheight);
+	UINT32 i = 0, saylen = strlen(w_chat) /*You learn new things everyday!*/, typed_chars = 0; 
 	INT32 cflag = 0;
 	const char *ntalk = "Say: ", *ttalk = "Team: ";
 	const char *talk = ntalk;
@@ -1558,12 +1593,12 @@ static void HU_DrawChat(void)
 		cflag = V_GRAYMAP; // set text in gray if chat is muted.
 	}
 
-	V_DrawFillConsoleMap(chatx, y-1, boxw, (typelines*charheight), 239 | V_SNAPTOBOTTOM | V_SNAPTOLEFT);
+	V_DrawFillConsoleMap(cv_chatx.value, y-1, boxw, (typelines*charheight), 239 | HU_GetChatSnapping());
 
 	for (i = 0; talk[i]; i++)
 	{
 		if (talk[i] >= FONTSTART)
-			V_DrawChatCharacter(chatx + c + 2, y, talk[i] |V_SNAPTOBOTTOM|V_SNAPTOLEFT|cflag, true, V_GetStringColormap(talk[i]|cflag));
+			V_DrawChatCharacter(cv_chatx.value + c + 2, y, talk[i] |HU_GetChatSnapping()|cflag, true, V_GetStringColormap(talk[i]|cflag));
 		c += charwidth;
 	}
 
@@ -1577,19 +1612,19 @@ static void HU_DrawChat(void)
 	typelines = 1;
 
 	if ((strlen(w_chat) == 0 || c_input == 0) && hu_tick < 4)
-		V_DrawChatCharacter(chatx + 2 + c, y+1, '_' |V_SNAPTOBOTTOM|V_SNAPTOLEFT|t, true, NULL);
+		V_DrawChatCharacter(cv_chatx.value + 2 + c, y+1, '_' |HU_GetChatSnapping()|t, true, NULL);
 
 	for (i = 0; w_chat[i]; i++)
 	{
 		boolean skippedline = false;
 		if (c_input == (i+1))
 		{
-			INT32 cursorx = (c+charwidth < boxw-charwidth) ? (chatx + 2 + c+charwidth) : (chatx+1); // we may have to go down.
-			INT32 cursory = (cursorx != chatx+1) ? (y) : (y+charheight);
+			INT32 cursorx = (c+charwidth < boxw-charwidth) ? (cv_chatx.value + 2 + c+charwidth) : (cv_chatx.value+1); // we may have to go down.
+			INT32 cursory = (cursorx != cv_chatx.value+1) ? (y) : (y+charheight);
 			if (hu_tick < 4)
-				V_DrawChatCharacter(cursorx, cursory+1, '_' |V_SNAPTOBOTTOM|V_SNAPTOLEFT|t, true, NULL);
+				V_DrawChatCharacter(cursorx, cursory+1, '_' |HU_GetChatSnapping()|t, true, NULL);
 
-			if (cursorx == chatx+1 && saylen == i) // a weirdo hack
+			if (cursorx == cv_chatx.value+1 && saylen == i) // a weirdo hack
 			{
 				typelines += 1;
 				skippedline = true;
@@ -1597,7 +1632,7 @@ static void HU_DrawChat(void)
 		}
 
 		if (w_chat[i] >= FONTSTART)
-			V_DrawChatCharacter(chatx + c + 2, y, w_chat[i] | V_SNAPTOBOTTOM|V_SNAPTOLEFT | t, true, NULL);
+			V_DrawChatCharacter(cv_chatx.value + c + 2, y, w_chat[i] | HU_GetChatSnapping() | t, true, NULL);
 
 		c += charwidth;
 		if (c > boxw-charwidth && !skippedline)
@@ -1606,13 +1641,19 @@ static void HU_DrawChat(void)
 			y += charheight;
 			typelines += 1;
 		}
+		typed_chars += 1;
 	}
+	// Limit
+	V_DrawSmallString(cv_chatx.value, cv_chaty.value,
+		HU_GetChatSnapping()|(HU_MAXMSGLEN - typed_chars > 64 ? V_TRANSLUCENT : (typed_chars == HU_MAXMSGLEN ? V_REDMAP : V_YELLOWMAP)),
+		va("%d/%d",typed_chars,HU_MAXMSGLEN)
+	);
 
 	// handle /pm list. It's messy, horrible and I don't care.
 	if (strnicmp(w_chat, "/pm", 3) == 0 && vid.width >= 400 && !teamtalk) // 320x200 unsupported kthxbai
 	{
 		INT32 count = 0;
-		INT32 p_dispy = chaty - charheight -1;
+		INT32 p_dispy = cv_chaty.value - charheight -1;
 #ifdef NETSPLITSCREEN
 		if (splitscreen)
 		{
@@ -1653,15 +1694,15 @@ static void HU_DrawChat(void)
 			{
 				char name[MAXPLAYERNAME+1];
 				strlcpy(name, player_names[i], 7); // shorten name to 7 characters.
-				V_DrawFillConsoleMap(chatx+ boxw + 2, p_dispy- (6*count), 48, 6, 239 | V_SNAPTOBOTTOM | V_SNAPTOLEFT); // fill it like the chat so the text doesn't become hard to read because of the hud.
-				V_DrawSmallString(chatx+ boxw + 4, p_dispy- (6*count), V_SNAPTOBOTTOM|V_SNAPTOLEFT|V_ALLOWLOWERCASE, va("\x82%d\x80 - %s", i, name));
+				V_DrawFillConsoleMap(cv_chatx.value+ boxw + 2, p_dispy- (6*count), 48, 6, 239 | HU_GetChatSnapping()); // fill it like the chat so the text doesn't become hard to read because of the hud.
+				V_DrawSmallString(cv_chatx.value+ boxw + 4, p_dispy- (6*count), HU_GetChatSnapping()|V_ALLOWLOWERCASE, va("\x82%d\x80 - %s", i, name));
 				count++;
 			}
 		}
 		if (count == 0) // no results.
 		{
-			V_DrawFillConsoleMap(chatx+boxw+2, p_dispy- (6*count), 48, 6, 239 | V_SNAPTOBOTTOM | V_SNAPTOLEFT); // fill it like the chat so the text doesn't become hard to read because of the hud.
-			V_DrawSmallString(chatx+boxw+4, p_dispy- (6*count), V_SNAPTOBOTTOM|V_SNAPTOLEFT|V_ALLOWLOWERCASE, "NO RESULT.");
+			V_DrawFillConsoleMap(cv_chatx.value+boxw+2, p_dispy- (6*count), 48, 6, 239 | HU_GetChatSnapping()); // fill it like the chat so the text doesn't become hard to read because of the hud.
+			V_DrawSmallString(cv_chatx.value+boxw+4, p_dispy- (6*count), HU_GetChatSnapping()|V_ALLOWLOWERCASE, "NO RESULT.");
 		}
 	}
 
@@ -1724,13 +1765,14 @@ static inline void HU_DrawCrosshairs(void)
 	if (automapactive || demoplayback)
 		return;
 
+	//we get the TC_ALLWHITE colormap for these so we dont have to have extra all-white graphics
 	stplyr = ((stplyr == &players[displayplayer]) ? &players[secondarydisplayplayer] : &players[displayplayer]);
 	if (!players[displayplayer].spectator && (!camera.chase || ticcmd_ztargetfocus[0]) && cross1)
-		V_DrawStretchyFixedPatch((BASEVIDWIDTH/2)<<FRACBITS, (BASEVIDHEIGHT/2)<<FRACBITS, FRACUNIT, splitscreen ? 2*FRACUNIT : FRACUNIT, V_TRANSLUCENT|V_PERPLAYER, crosshair[cross1 - 1], NULL);
+		V_DrawStretchyFixedPatch((BASEVIDWIDTH/2)<<FRACBITS, (BASEVIDHEIGHT/2)<<FRACBITS, FRACUNIT, splitscreen ? 2*FRACUNIT : FRACUNIT, V_PERPLAYER|(cv_crosshair_invert.value ? V_SUBTRACT : V_TRANSLUCENT), crosshair[cross1 - 1], cv_crosshair_invert.value ? R_GetTranslationColormap(TC_ALLWHITE, SKINCOLOR_WHITE, GTC_CACHE) : NULL);
 
 	stplyr = ((stplyr == &players[displayplayer]) ? &players[secondarydisplayplayer] : &players[displayplayer]);
 	if (!players[secondarydisplayplayer].spectator && (!camera2.chase || ticcmd_ztargetfocus[1]) && cross2 && splitscreen)
-		V_DrawStretchyFixedPatch((BASEVIDWIDTH/2)<<FRACBITS, (BASEVIDHEIGHT/2)<<FRACBITS, FRACUNIT, 2*FRACUNIT, V_TRANSLUCENT|V_PERPLAYER, crosshair[cross2 - 1], NULL);
+		V_DrawStretchyFixedPatch((BASEVIDWIDTH/2)<<FRACBITS, (BASEVIDHEIGHT/2)<<FRACBITS, FRACUNIT, 2*FRACUNIT, V_PERPLAYER|(cv_crosshair2_invert.value ? V_SUBTRACT : V_TRANSLUCENT), crosshair[cross2 - 1], cv_crosshair_invert.value ? R_GetTranslationColormap(TC_ALLWHITE, SKINCOLOR_WHITE, GTC_CACHE) : NULL);
 }
 
 static void HU_DrawCEcho(void)
@@ -1842,18 +1884,6 @@ void HU_Drawer(void)
 		mobilechat = touchscreenavailable && controlmethod == INPUTMETHOD_TOUCH;
 #endif
 
-	// 30/7/18: chaty is now the distance at which the lowest point of the chat will be drawn if that makes any sense.
-	if (mobilechat)
-	{
-		chaty = 64;
-		chatsnapflags = (V_SNAPTOTOP | V_SNAPTOLEFT);
-	}
-	else
-	{
-		chaty = 169;
-		chatsnapflags = (V_SNAPTOBOTTOM | V_SNAPTOLEFT);
-	}
-
 	// draw chat string plus cursor
 	if (chat_on)
 	{
@@ -1963,17 +1993,25 @@ void HU_Drawer(void)
 #define supercheckdef (!(players[tab[i].num].charflags & SF_NOSUPERSPRITES) && ((players[tab[i].num].powers[pw_super] && players[tab[i].num].mo && (players[tab[i].num].mo->state < &states[S_PLAY_SUPER_TRANS1] || players[tab[i].num].mo->state >= &states[S_PLAY_SUPER_TRANS6])) || (players[tab[i].num].powers[pw_carry] == CR_NIGHTSMODE && skins[players[tab[i].num].skin]->flags & SF_SUPER)))
 #define greycheckdef (players[tab[i].num].spectator || players[tab[i].num].playerstate == PST_DEAD || (G_IsSpecialStage(gamemap) && players[tab[i].num].exiting))
 
+float HU_pingMSToDelay(UINT32 ping)
+{
+	return ((float)ping * (1.0f / TICRATE));
+}
+
 //
 // HU_drawPing
 //
-void HU_drawPing(INT32 x, INT32 y, UINT32 ping, boolean notext, INT32 flags)
+INT32 HU_drawPing(INT32 x, INT32 y, UINT32 ping, boolean notext, INT32 flags, INT32 pnum, boolean returnwidth)
 {
 	UINT8 numbars = 0; // how many ping bars do we draw?
 	UINT8 barcolor = 31; // color we use for the bars (green, yellow, red or black)
 	SINT8 i = 0;
 	SINT8 yoffset = 6;
-	INT32 dx = x+1 - (V_SmallStringWidth(va("%dms", ping),
-				V_ALLOWLOWERCASE|flags)/2);
+	INT32 nudge = 0;
+
+	const boolean gentleman = (cv_mindelay.value && (ping < (UINT32)G_TicsToMilliseconds((tic_t)simulated_lag))) && (pnum == consoleplayer || pnum == secondarydisplayplayer);
+	if (gentleman)
+		ping = G_TicsToMilliseconds((tic_t)simulated_lag);
 
 	if (ping < 128)
 	{
@@ -1990,21 +2028,48 @@ void HU_drawPing(INT32 x, INT32 y, UINT32 ping, boolean notext, INT32 flags)
 		numbars = 1;
 		barcolor = 35;
 	}
+	if (gentleman)
+		barcolor = 194;
 
 	if (ping < UINT32_MAX && (!notext || vid.width >= 640)) // how sad, we're using a shit resolution.
-		V_DrawSmallString(dx, y+4, V_ALLOWLOWERCASE|flags, va("%dms", ping));
+	{
+		if (!cv_pingmeasurement.value)
+		{
+			const char *pingstr = va("%dms", ping);
+			if (returnwidth)
+				V_DrawRightAlignedSmallString(x, y+4, V_ALLOWLOWERCASE|flags, pingstr);
+			else
+				V_DrawCenteredSmallString(x, y+4, V_ALLOWLOWERCASE|flags, pingstr);
+			nudge += V_SmallStringWidth(pingstr,0);
+		}
+		else
+		{
+			// ping to frame delay (ring racer)
+			float lag = HU_pingMSToDelay(ping);
+			const char *lagstr = va("%.1fd", lag);
+			if (returnwidth)
+				V_DrawRightAlignedSmallString(x, y+4, V_ALLOWLOWERCASE|flags, lagstr);
+			else
+				V_DrawCenteredSmallString(x, y+4, V_ALLOWLOWERCASE|flags, lagstr);
+			nudge += V_SmallStringWidth(lagstr,0);
+		}
+	}
 
+	INT32 bar_x = (returnwidth ? x - 8 : x);
 	for (i=0; (i<3); i++) // Draw the ping bar
 	{
-		V_DrawFill(x+2 *(i-1), y+yoffset-4, 2, 8-yoffset, 31|flags);
+		V_DrawFill(bar_x+2 *(i-1), y+yoffset-4, 2, 8-yoffset, 31|flags);
 		if (i < numbars)
-			V_DrawFill(x+2 *(i-1), y+yoffset-3, 1, 8-yoffset-1, barcolor|flags);
+			V_DrawFill(bar_x+2 *(i-1), y+yoffset-3, 1, 8-yoffset-1, barcolor|flags);
 
 		yoffset -= 2;
 	}
+	nudge = max(nudge, 6);
 
 	if (ping == UINT32_MAX)
 		V_DrawSmallScaledPatch(x + 4 - nopingicon->width/2, y + 9 - nopingicon->height/2, 0, nopingicon);
+	
+	return returnwidth ? nudge : 0;
 }
 
 //
@@ -2032,7 +2097,7 @@ void HU_DrawTabRankings(INT32 x, INT32 y, playersort_t *tab, INT32 scorelines, I
 		if (!splitscreen) // don't draw it on splitscreen,
 		{
 			if (tab[i].num != serverplayer)
-				HU_drawPing(x + 253, y, players[tab[i].num].quittime ? UINT32_MAX : playerpingtable[tab[i].num], false, 0);
+				HU_drawPing(x + 253, y, players[tab[i].num].quittime ? UINT32_MAX : playerpingtable[tab[i].num], false, 0, tab[i].num, false);
 			//else
 			//	V_DrawSmallString(x+ 246, y+4, V_YELLOWMAP, "SERVER");
 		}
@@ -2233,7 +2298,7 @@ static void HU_Draw32TeamTabRankings(playersort_t *tab, INT32 whiteplayer)
 		if (!splitscreen)
 		{
 			if (tab[i].num != serverplayer)
-				HU_drawPing(x + 135, y+1, players[tab[i].num].quittime ? UINT32_MAX : playerpingtable[tab[i].num], true, 0);
+				HU_drawPing(x + 135, y+1, players[tab[i].num].quittime ? UINT32_MAX : playerpingtable[tab[i].num], true, 0, tab[i].num, false);
 			//else
 				//V_DrawSmallString(x+ 129, y+4, V_YELLOWMAP, "HOST");
 		}
@@ -2358,7 +2423,7 @@ void HU_DrawTeamTabRankings(playersort_t *tab, INT32 whiteplayer)
 		if (!splitscreen)
 		{
 			if (tab[i].num != serverplayer)
-				HU_drawPing(x+ 113, y, players[tab[i].num].quittime ? UINT32_MAX : playerpingtable[tab[i].num], false, 0);
+				HU_drawPing(x+ 113, y, players[tab[i].num].quittime ? UINT32_MAX : playerpingtable[tab[i].num], false, 0, tab[i].num, false);
 			//else
 			//	V_DrawSmallString(x+ 94, y+4, V_YELLOWMAP, "SERVER");
 		}
@@ -2389,7 +2454,7 @@ void HU_DrawDualTabRankings(INT32 x, INT32 y, playersort_t *tab, INT32 scoreline
 
 		strlcpy(name, tab[i].name, 7);
 		if (tab[i].num != serverplayer)
-			HU_drawPing(x+ 113, y, players[tab[i].num].quittime ? UINT32_MAX : playerpingtable[tab[i].num], false, 0);
+			HU_drawPing(x+ 113, y, players[tab[i].num].quittime ? UINT32_MAX : playerpingtable[tab[i].num], false, 0, tab[i].num, false);
 		//else
 		//	V_DrawSmallString(x+ 94, y+4, V_YELLOWMAP, "SERVER");
 
@@ -2498,7 +2563,7 @@ static void HU_Draw32TabRankings(INT32 x, INT32 y, playersort_t *tab, INT32 scor
 		if (!splitscreen) // don't draw it on splitscreen,
 		{
 			if (tab[i].num != serverplayer)
-				HU_drawPing(x+ 135, y+1, players[tab[i].num].quittime ? UINT32_MAX : playerpingtable[tab[i].num], true, 0);
+				HU_drawPing(x+ 135, y+1, players[tab[i].num].quittime ? UINT32_MAX : playerpingtable[tab[i].num], true, 0, tab[i].num, false);
 			//else
 			//	V_DrawSmallString(x+ 129, y+4, V_YELLOWMAP, "HOST");
 		}
@@ -2564,15 +2629,15 @@ static void HU_Draw32TabRankings(INT32 x, INT32 y, playersort_t *tab, INT32 scor
 			if (circuitmap)
 			{
 				if (players[tab[i].num].exiting)
-					V_DrawRightAlignedThinString(x+128, y, 0, va("%i:%02i.%02i", G_TicsToMinutes(players[tab[i].num].realtime,true), G_TicsToSeconds(players[tab[i].num].realtime), G_TicsToCentiseconds(players[tab[i].num].realtime)));
+					V_DrawRightAlignedThinString(x+116, y, 0, va("%i:%02i.%02i", G_TicsToMinutes(players[tab[i].num].realtime,true), G_TicsToSeconds(players[tab[i].num].realtime), G_TicsToCentiseconds(players[tab[i].num].realtime)));
 				else
-					V_DrawRightAlignedThinString(x+128, y, (greycheck ? V_TRANSLUCENT : 0), va("%u", tab[i].count));
+					V_DrawRightAlignedThinString(x+120, y, (greycheck ? V_TRANSLUCENT : 0), va("%u", tab[i].count));
 			}
 			else
-				V_DrawRightAlignedThinString(x+128, y, (greycheck ? V_TRANSLUCENT : 0), va("%i:%02i.%02i", G_TicsToMinutes(tab[i].count,true), G_TicsToSeconds(tab[i].count), G_TicsToCentiseconds(tab[i].count)));
+				V_DrawRightAlignedThinString(x+116, y, (greycheck ? V_TRANSLUCENT : 0), va("%i:%02i.%02i", G_TicsToMinutes(tab[i].count,true), G_TicsToSeconds(tab[i].count), G_TicsToCentiseconds(tab[i].count)));
 		}
 		else
-			V_DrawRightAlignedThinString(x+128, y, (greycheck ? V_TRANSLUCENT : 0), va("%u", tab[i].count));
+			V_DrawRightAlignedThinString(x+120, y, (greycheck ? V_TRANSLUCENT : 0), va("%u", tab[i].count));
 
 		y += 9;
 		if (i == 16)

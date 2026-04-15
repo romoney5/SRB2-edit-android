@@ -20,6 +20,8 @@
 #include "hardware/hw_data.h"
 #endif
 
+#include "m_aatree.h"
+
 #ifdef __GNUG__
 #pragma interface
 #endif
@@ -130,6 +132,8 @@ typedef struct wadfile_s
 	lumpinfo_t *lumpinfo;
 	lumpcache_t *lumpcache;
 	lumpcache_t *patchcache;
+	aatree_t *startfolders;
+	aatree_t *endfolders;
 	UINT16 numlumps; // this wad's number of resources
 	UINT16 foldercount; // folder count
 	void *handle;
@@ -160,7 +164,7 @@ void W_Shutdown(void);
 void *W_OpenWadFile(const char **filename, fhandletype_t type, boolean useerrors);
 
 // Load and add a wadfile to the active wad files, returns numbers of lumps, INT16_MAX on error
-UINT16 W_InitFile(const char *filename, fhandletype_t handletype, boolean mainfile, boolean startup);
+UINT16 W_InitFile(const char *filename, fhandletype_t handletype, boolean mainfile, boolean startup, boolean local);
 
 // Adds a folder as a file
 UINT16 W_InitFolder(const char *path, boolean mainfile, boolean startup);

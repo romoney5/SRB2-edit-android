@@ -250,7 +250,9 @@ typedef enum
 	// Forces an object to NOT use super sprites with SPR_PLAY.
 	MFE_FORCENOSUPER		= 1<<13,
 	// Makes an object use super sprites where they wouldn't have otherwise and vice-versa
-	MFE_REVERSESUPER		= MFE_FORCESUPER|MFE_FORCENOSUPER
+	MFE_REVERSESUPER		= MFE_FORCESUPER|MFE_FORCENOSUPER,
+	// Does not apply pitch-roll easing
+	MFE_NOPITCHROLLEASING	= 1<<14
 
 	// free: to and including 1<<15
 } mobjeflag_t;
@@ -414,6 +416,8 @@ typedef struct mobj_s
 	INT32 cvmem;
 
 	struct pslope_s *standingslope; // The slope that the object is standing on (shouldn't need synced in savegames, right?)
+	fixed_t old_zdelta; // for floorspriteslope ???
+	fixed_t old_ox,old_oy,old_oz, old_dx,old_dy; // and these too...
 
 	boolean resetinterp; // if true, some fields should not be interpolated (see R_InterpolateMobjState implementation)
 	boolean colorized; // Whether the mobj uses the rainbow colormap
@@ -538,6 +542,7 @@ void P_RingZMovement(mobj_t *mo);
 boolean P_SceneryZMovement(mobj_t *mo);
 void P_PlayerZMovement(mobj_t *mo);
 void P_EmeraldManager(void);
+angle_t P_GetMobjSlopeRotation(mobj_t *mo);
 
 mobj_t *P_FindNewPosition(UINT32 oldposition);
 

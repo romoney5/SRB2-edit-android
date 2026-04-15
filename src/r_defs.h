@@ -354,6 +354,12 @@ typedef struct pslope_s
 	boolean moved;
 
 	UINT8 flags; // Slope options
+
+	// Light offsets (see seg_t)
+	SINT8 lightOffset;
+#ifdef HWRENDER	
+	INT16 hwLightOffset;	
+#endif
 } pslope_t;
 
 typedef enum
@@ -756,6 +762,12 @@ typedef struct seg_s
 	polyobj_t *polyseg;
 	boolean dontrenderme;
 	boolean glseg;
+
+	// Fake contrast calculated on level load
+	SINT8 lightOffset;
+#ifdef HWRENDER		
+	INT16 hwLightOffset;		
+#endif
 } seg_t;
 
 //
@@ -929,6 +941,10 @@ typedef enum
 	RF_SHADOWDRAW       = 0x00004000,  // Stretches and skews the sprite like a shadow.
 	RF_SHADOWEFFECTS    = 0x00008000,  // Scales and becomes transparent like a shadow.
 	RF_DROPSHADOW       = (RF_SHADOWDRAW | RF_SHADOWEFFECTS | RF_FULLDARK),
+
+	RF_ALWAYSONTOP		= 0x00010000,  // Sprite is drawn on top of level geometry
+	RF_HIDEINSKYBOX		= 0x00020000,  // do not render in skybox
+	RF_NOMODEL          = 0x00040000,  // do not draw a model for this mobj in opengl, use a sprite instead
 } renderflags_t;
 
 typedef enum

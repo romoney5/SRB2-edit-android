@@ -34,6 +34,12 @@
 #define HUDONLY if (!hud_running) return luaL_error(L, "HUD rendering code should not be called outside of rendering hooks!");
 
 boolean hud_running = false;
+
+boolean hud_interpolate = false;
+UINT8 hud_interptag = 0;
+UINT32 hud_interpcounter = 0;
+boolean hud_interpstring = false;
+boolean hud_interplatch = false;
 static UINT8 hud_enabled[(hud_MAX/8)+1];
 
 // must match enum hud in lua_hud.h
@@ -330,31 +336,40 @@ static int camera_get(lua_State *L)
 	camera_t *cam = *((camera_t **)luaL_checkudata(L, 1, META_CAMERA));
 	enum cameraf field = Lua_optoption(L, 2, -1, camera_fields_ref);
 
-	// cameras should always be valid unless I'm a nutter
-	I_Assert(cam != NULL);
+	// something has gone horribly wrong...
+	if (cam == NULL /*|| !(stplyr && stplyr->mo)*/)
+		return LUA_ErrInvalid(L, "camera_t");
+
+	boolean awayvalid = false;
+	if (r_viewmobj && !P_MobjWasRemoved(r_viewmobj))
+	{
+		// only if this is a separate camera
+		if (stplyr && (stplyr->mo && !P_MobjWasRemoved(stplyr->mo)) && stplyr->mo != r_viewmobj)
+			awayvalid = true;
+	}
 
 	switch (field)
 	{
 	case camera_chase:
 		lua_pushboolean(L, cam->chase);
 		break;
-	case camera_aiming:
-		lua_pushinteger(L, cam->aiming);
-		break;
 	case camera_x:
-		lua_pushinteger(L, cam->x);
+	    lua_pushinteger(L, (awayvalid ? r_viewmobj->x : cam->x) + quake.x);
 		break;
 	case camera_y:
-		lua_pushinteger(L, cam->y);
+	    lua_pushinteger(L, (awayvalid ? r_viewmobj->y : cam->y) + quake.y);
 		break;
 	case camera_z:
-		lua_pushinteger(L, cam->z);
+	    lua_pushinteger(L, (awayvalid ? r_viewmobj->z + 20*FRACUNIT : cam->z) + quake.z);
 		break;
 	case camera_reset:
 		lua_pushboolean(L, cam->reset);
 		break;
 	case camera_angle:
-		lua_pushinteger(L, cam->angle);
+		lua_pushangle(L, (awayvalid ? newview->angle : cam->angle));
+		break;
+	case camera_aiming:
+		lua_pushangle(L, (awayvalid ? newview->aim : cam->aiming));
 		break;
 	case camera_subsector:
 		LUA_PushUserdata(L, cam->subsector, META_SUBSECTOR);
@@ -469,7 +484,23 @@ static int libd_patchExists(lua_State *L)
 static int libd_cachePatch(lua_State *L)
 {
 	HUDONLY
-	LUA_PushUserdata(L, W_CachePatchLongName(luaL_checkstring(L, 1), PU_PATCH), META_PATCH);
+	const char *name = luaL_checkstring(L, 1);
+	patch_t *patch = W_CachePatchLongName(name, PU_PATCH);
+
+#ifdef ROTSPRITE
+	if (lua_isnumber(L, 2))
+	{
+		angle_t rollangle = luaL_checkangle(L, 2);
+		INT32 rot = R_GetRollAngle(rollangle);
+		if (rot) {
+			patch_t *rotpatch = Patch_GetRotated(patch, rot, false);
+			LUA_PushUserdata(L, rotpatch, META_PATCH);
+			return 1;
+		}
+	}
+#endif
+	
+	LUA_PushUserdata(L, patch, META_PATCH);
 	return 1;
 }
 
@@ -872,6 +903,28 @@ static int libd_drawFill(lua_State *L)
 		LUA_HUD_AddDrawFill(list, x, y, w, h, c);
 	else
 		V_DrawFill(x, y, w, h, c);
+	return 0;
+}
+
+static int libd_drawFixedFill(lua_State *L)
+{
+	huddrawlist_h list;
+	INT32 x = luaL_optinteger(L, 1, 0);
+	INT32 y = luaL_optinteger(L, 2, 0);
+	INT32 w = luaL_optinteger(L, 3, BASEVIDWIDTH << FRACBITS);
+	INT32 h = luaL_optinteger(L, 4, BASEVIDHEIGHT << FRACBITS);
+	INT32 c = luaL_optinteger(L, 5, 31);
+
+	HUDONLY
+
+	lua_getfield(L, LUA_REGISTRYINDEX, "HUD_DRAW_LIST");
+	list = (huddrawlist_h) lua_touserdata(L, -1);
+	lua_pop(L, 1);
+
+	if (LUA_HUD_IsDrawListValid(list))
+		LUA_HUD_AddDrawFixedFill(list, x, y, w, h, c);
+	else
+		V_DrawFixedFill(x, y, w, h, c);
 	return 0;
 }
 
@@ -1364,6 +1417,98 @@ static int libd_getusertransflag(lua_State *L)
 	return 1;
 }
 
+static int libd_interpolate(lua_State *L)
+{
+	HUDONLY
+
+	// do type checking even if interpolation is disabled
+	boolean newinterpolate;
+	UINT8 newtag;
+
+	if (lua_isnumber(L, 1))
+	{
+		newinterpolate = true;
+		newtag = luaL_checkinteger(L, 1);
+	}
+	else
+	{
+		newinterpolate = luaL_checkboolean(L, 1);
+		newtag = 0;
+	}
+
+	/*
+	if (!cv_uncappedhud.value)
+		return 0;
+	*/
+
+	hud_interpolate = newinterpolate;
+	hud_interptag = newtag;
+
+	return 0;
+}
+
+static int libd_interpLatch(lua_State *L)
+{
+	HUDONLY
+	hud_interpstring = hud_interplatch = luaL_checkboolean(L, 1);
+	return 0;
+}
+
+// Render related stuff for interpolation
+static int libd_getrendertimefrac(lua_State *L)
+{
+	HUDONLY
+	
+	// we do this so that any interpolation with v.timeFraction() wont be "ahead" when the game is paused
+	boolean dointerp = true;
+	if ((paused || P_AutoPause()) || hu_stopped || !R_UsingFrameInterpolation())
+		dointerp = false;
+	
+	lua_pushfixed(L, dointerp ? rendertimefrac : 0);
+	return 1;
+}
+
+static int libd_getrenderdeltatics(lua_State *L)
+{
+	HUDONLY
+	lua_pushfixed(L, renderdeltatics);
+	return 1;
+}
+
+static int libd_getrenderisnewtic(lua_State *L)
+{
+	HUDONLY
+	lua_pushboolean(L, renderisnewtic);
+	return 1;
+}
+
+static int libd_getuncapped(lua_State *L)
+{
+	HUDONLY
+	lua_pushboolean(L, R_UsingFrameInterpolation());
+	return 1;
+}
+
+// get the position of mobj->old_[xyz] to mobj->[xyz]
+// ideally the second argument could be which position to use...
+// but i dont know enough of the lua api to do that, so all 3 positions are getting pushed
+static int libd_lerpmobjstate(lua_State *L)
+{
+	HUDONLY
+	mobj_t *thing = *((mobj_t **)luaL_checkudata(L, 1, META_MOBJ));
+
+	interpmobjstate_t interp = {0};
+	if (R_UsingFrameInterpolation() && !paused)
+		R_InterpolateMobjState(thing, rendertimefrac, &interp);
+	else
+		R_InterpolateMobjState(thing, FRACUNIT, &interp);
+
+	lua_pushfixed(L, interp.x);
+	lua_pushfixed(L, interp.y);
+	lua_pushfixed(L, interp.z);
+	return 3;
+}
+
 static luaL_Reg lib_draw[] = {
 	// cache
 	{"patchExists", libd_patchExists},
@@ -1381,6 +1526,7 @@ static luaL_Reg lib_draw[] = {
 	{"drawNum", libd_drawNum},
 	{"drawPaddedNum", libd_drawPaddedNum},
 	{"drawFill", libd_drawFill},
+	{"drawFixedFill", libd_drawFixedFill},
 	{"drawString", libd_drawString},
 	{"drawNameTag", libd_drawNameTag},
 	{"drawScaledNameTag", libd_drawScaledNameTag},
@@ -1406,6 +1552,13 @@ static luaL_Reg lib_draw[] = {
 	{"renderer", libd_renderer},
 	{"localTransFlag", libd_getlocaltransflag},
 	{"userTransFlag", libd_getusertransflag},
+	{"interpolate", libd_interpolate},
+	{"interpLatch", libd_interpLatch},
+	{"timeFraction", libd_getrendertimefrac},
+	{"deltaTics", libd_getrenderdeltatics},
+	{"isNewTic", libd_getrenderisnewtic},
+	{"usingInterpolation", libd_getuncapped},
+	{"interpolateMobj", libd_lerpmobjstate},
 	{NULL, NULL}
 };
 
@@ -1497,7 +1650,8 @@ void LUA_SetHudHook(int hook, huddrawlist_h list)
 
 	switch (hook)
 	{
-		case HUD_HOOK(game): {
+		case HUD_HOOK(game):
+		case HUD_HOOK(uncappedgame): {
 			camera_t *cam = (splitscreen && stplyr ==
 					&players[secondarydisplayplayer])
 				? &camera2 : &camera;

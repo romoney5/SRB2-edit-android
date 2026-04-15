@@ -14,6 +14,7 @@
 #include "gamestate.h"
 #include "d_clisrv.h"
 #include "d_netfil.h"
+#include "d_netcmd.h"
 #include "../d_main.h"
 #include "../f_finale.h"
 #include "../g_game.h"
@@ -32,6 +33,7 @@
 #include "../z_zone.h"
 #include "../doomtype.h"
 #include "../doomstat.h"
+#include "../hu_stuff.h"
 #if defined (__GNUC__) || defined (__unix__)
 #include <unistd.h>
 #endif
@@ -43,11 +45,40 @@
 #endif
 
 cl_mode_t cl_mode = CL_SEARCHING;
+
+//CLient_ViewServer_*
+static boolean cl_vs_showaddons = false;
+static boolean cl_vs_sa_tapped = false; // impeccable variable names
+static INT32 cl_vs_sa_scroll = 0;
+static INT32 cl_vs_sa_scrolltime = 0;
+static INT16 cl_vs_sa_animcount = 8;
+#define MAXBIGADDONS (11)
+//Shortcut for `fileneedednum - cap`
+#define ADDONSCROLLCAP (MAXBIGADDONS)
+
 static UINT16 cl_lastcheckedfilecount = 0;	// used for full file list
+
 boolean serverisfull = false; // lets us be aware if the server was full after we check files, but before downloading, so we can ask if the user still wants to download or not
 tic_t firstconnectattempttime = 0;
 UINT8 mynode;
 static void *snake = NULL;
+
+static const char* servmus_1 = "SRVMS1";
+static const char* servmus_2 = "SRVMS2";
+// "SRVMS3" allows for the music position to be kept between servmus_1 and servmus_3
+// also takes priority over servmus_2 
+static const char* servmus_3 = "SRVMS3"; 
+
+static void ChangeServMusic(const char* musname, boolean fallback, boolean keepPos)
+{
+	if (S_MusicExists(musname,true,true))
+		if (keepPos)
+			S_ChangeMusicEx(musname,0,true, S_GetMusicPosition(), 0,0);
+		else
+			S_ChangeMusicInternal(musname,true);
+	else if (fallback)
+		S_ChangeMusicInternal("_chsel",true);
+}
 
 static boolean IsDownloadingFile(void)
 {
@@ -62,7 +93,9 @@ static void DrawConnectionStatusBox(void)
 	const char *abortstring = NULL;
 
 	M_DrawTextBox(BASEVIDWIDTH/2-128-8, BASEVIDHEIGHT-16-8, 32, 1);
-
+	if (filedownload.current != -1 && cl_mode != CL_DOWNLOADSAVEGAME)
+		M_DrawTextBox(BASEVIDWIDTH/2-128-8, BASEVIDHEIGHT-46-8, 32, 1);
+    
 	if (cl_mode == CL_CONFIRMCONNECT || IsDownloadingFile())
 		return;
 
@@ -81,12 +114,12 @@ static void DrawConnectionStatusBox(void)
 		abortstring = va("Push %s to abort", G_KeyNumToName(KEY_JOY1+1));
 #endif
 	}
-	else if (inputmethod == INPUTMETHOD_TVREMOTE)
+	else if (inputmethod == INPUTMETHOD_TVREMOTE) // romoney5: ??????????
 		abortstring = "Push Back to abort";
 	else
 		abortstring = "Press ESC to abort";
 
-	V_DrawCenteredString(BASEVIDWIDTH/2, BASEVIDHEIGHT-16-16, V_YELLOWMAP, abortstring);
+	V_DrawCenteredString(BASEVIDWIDTH/2, BASEVIDHEIGHT-16-16, V_YELLOWMAP|V_ALLOWLOWERCASE, abortstring);
 }
 
 static void DrawFileProgress(fileneeded_t *file, int y)
@@ -112,6 +145,33 @@ static void DrawFileProgress(fileneeded_t *file, int y)
 	V_DrawRightAlignedString(BASEVIDWIDTH/2+128, y, V_20TRANS|V_MONOSPACE, va("%3.1fK/s ", ((double)getbps)/1024));
 }
 
+static void DrawOverallProgress(int y)
+{
+	UINT32 totalsize = filedownload.totalsize;
+	INT32 downloadedfiles = filedownload.completednum;
+	INT32 totalfiles = filedownload.remaining + filedownload.completednum;
+	INT32 downloaded = filedownload.completedsize;
+	if (fileneeded[filedownload.current].currentsize != fileneeded[filedownload.current].totalsize)
+		downloaded = filedownload.completedsize + fileneeded[filedownload.current].currentsize;
+
+	INT32 dldlength = (INT32)((downloaded/(double)totalsize) * 256);
+	if (dldlength > 256)
+		dldlength = 256;
+	V_DrawFill(BASEVIDWIDTH/2-128, y, 256, 8, 111);
+	V_DrawFill(BASEVIDWIDTH/2-128, y, dldlength, 8, 96);
+
+	const char *progress_str;
+	if (totalsize >= 1024*1024)
+		progress_str = va(" %.2fMiB/%.2fMiB", (double)downloaded / (1024*1024), (double)totalsize / (1024*1024));
+	else if (totalsize < 1024)
+		progress_str = va(" %4uB/%4uB", downloaded, totalsize);
+	else
+		progress_str = va(" %.2fKiB/%.2fKiB", (double)downloaded / 1024, (double)totalsize / 1024);
+
+	V_DrawString(BASEVIDWIDTH/2-128, y, V_20TRANS|V_ALLOWLOWERCASE, progress_str);
+	V_DrawRightAlignedString(BASEVIDWIDTH/2+128, y, V_20TRANS|V_ALLOWLOWERCASE, va("%2u/%2u Files ", downloadedfiles+1, totalfiles));
+}
+
 //
 // CL_DrawConnectionStatus
 //
@@ -124,7 +184,13 @@ static void CL_DrawConnectionStatus(void)
 	// Draw background fade
 	V_DrawFadeScreen(0xFF00, 16); // force default
 
-	if (cl_mode != CL_DOWNLOADFILES && cl_mode != CL_DOWNLOADHTTPFILES && cl_mode != CL_LOADFILES)
+	if (cl_mode != CL_DOWNLOADFILES
+		&& cl_mode != CL_DOWNLOADHTTPFILES
+		&& cl_mode != CL_LOADFILES
+		&& cl_mode != CL_VIEWSERVER
+		&& cl_mode != CL_ASKFULLFILELIST
+		&& cl_mode != CL_CHECKFILES
+	)
 	{
 		INT32 animtime = ((ccstime / 4) & 15) + 16;
 		UINT8 palstart;
@@ -179,7 +245,7 @@ static void CL_DrawConnectionStatus(void)
 				cltext = M_GetText("Connecting to server...");
 				break;
 		}
-		V_DrawCenteredString(BASEVIDWIDTH/2, BASEVIDHEIGHT-16-24, V_YELLOWMAP, cltext);
+		V_DrawCenteredString(BASEVIDWIDTH/2, BASEVIDHEIGHT-16-24, V_YELLOWMAP|V_ALLOWLOWERCASE, cltext);
 	}
 	else
 	{
@@ -188,7 +254,7 @@ static void CL_DrawConnectionStatus(void)
 			INT32 totalfileslength;
 			INT32 loadcompletednum = 0;
 
-			V_DrawCenteredString(BASEVIDWIDTH/2, BASEVIDHEIGHT-16-16, V_YELLOWMAP, "Press ESC to abort");
+			V_DrawCenteredString(BASEVIDWIDTH/2, BASEVIDHEIGHT-16-16, V_YELLOWMAP|V_ALLOWLOWERCASE, "Press ESC to abort");
 
 			// ima just count files here
 			if (fileneeded)
@@ -199,14 +265,261 @@ static void CL_DrawConnectionStatus(void)
 			}
 
 			// Loading progress
-			V_DrawCenteredString(BASEVIDWIDTH/2, BASEVIDHEIGHT-16-24, V_YELLOWMAP, "Loading server addons...");
+			V_DrawCenteredString(BASEVIDWIDTH/2, BASEVIDHEIGHT-16-24, V_YELLOWMAP|V_ALLOWLOWERCASE, "Loading server addons...");
 			totalfileslength = (INT32)((loadcompletednum/(double)(fileneedednum)) * 256);
 			M_DrawTextBox(BASEVIDWIDTH/2-128-8, BASEVIDHEIGHT-16-8, 32, 1);
 			V_DrawFill(BASEVIDWIDTH/2-128, BASEVIDHEIGHT-16, 256, 8, 111);
 			V_DrawFill(BASEVIDWIDTH/2-128, BASEVIDHEIGHT-16, totalfileslength, 8, 96);
-			V_DrawCenteredString(BASEVIDWIDTH/2, BASEVIDHEIGHT-16, V_20TRANS|V_MONOSPACE,
+			V_DrawCenteredString(BASEVIDWIDTH/2, BASEVIDHEIGHT-16, V_20TRANS|V_MONOSPACE|V_ALLOWLOWERCASE,
 				va(" %2u/%2u files",loadcompletednum,fileneedednum));
 		}
+		else if (cl_mode == CL_VIEWSERVER)
+		{
+			const INT32 ypos = 6;
+			V_DrawFill(8, ypos, BASEVIDWIDTH - 16, 54, 159);
+			
+			V_DrawThinString(12 + 80, ypos+2, V_ALLOWLOWERCASE, va("%s", serverlist[joinnode].info.servername));
+			
+			const char *map = va("%sP", serverlist[joinnode].info.mapname);
+			patch_t *current_map = W_LumpExists(map) ? W_CachePatchName(map, PU_CACHE) : W_CachePatchName("BLANKLVL", PU_CACHE);
+			V_DrawSmallScaledPatch(10, ypos+2, 0, current_map);
+			if (!W_LumpExists(map))
+			{
+				M_DrawStaticBox(10, ypos+2, V_80TRANS, 80, 50);
+			}
+			
+			UINT32 ping = (UINT32)serverlist[joinnode].info.time;
+			if (cv_pingmeasurement.value)
+				V_DrawRightAlignedThinString(BASEVIDWIDTH - 12, ypos+2, V_ALLOWLOWERCASE, va("%s%.1f delay",
+					(ping < 128 ? "\x83" : (ping < 256 ? "\x82" : "\x85")),
+					HU_pingMSToDelay(ping)
+				));
+			else
+				V_DrawRightAlignedThinString(BASEVIDWIDTH - 12, ypos+2, V_ALLOWLOWERCASE, va("%s%ums",
+					(ping < 128 ? "\x83" : (ping < 256 ? "\x82" : "\x85")),
+					ping
+				));
+			
+			V_DrawThinString(12 + 80, ypos+22, V_ALLOWLOWERCASE, va("%s", serverlist[joinnode].info.maptitle));
+			V_DrawThinString(12 + 80, ypos+32, V_ALLOWLOWERCASE, va("%s", serverlist[joinnode].info.gametypename));
+			
+			if (fileneedednum > 0)
+			{
+				V_DrawThinString(12 + 80, ypos+42, V_ALLOWLOWERCASE|V_ORANGEMAP, va("%i Addons", fileneedednum));
+			}
+			else
+			{
+				V_DrawThinString(12 + 80, ypos+42, V_ALLOWLOWERCASE|V_YELLOWMAP, "Vanilla");
+			}
+			
+			if (serverlist[joinnode].info.flags & SV_DEDICATED)
+				V_DrawRightAlignedThinString(BASEVIDWIDTH - 12, ypos+42, V_ALLOWLOWERCASE|V_ORANGEMAP, "Dedicated");
+			else
+				V_DrawRightAlignedThinString(BASEVIDWIDTH - 12, ypos+42, V_ALLOWLOWERCASE|V_GREENMAP, "Listen Server");
+			
+			if (serverlist[joinnode].info.cheatsenabled)
+			{
+				V_DrawRightAlignedThinString(BASEVIDWIDTH - 12, ypos+32, V_ALLOWLOWERCASE|V_GREENMAP, "Cheats");
+			}
+			
+			V_DrawFill(8, ypos+56, BASEVIDWIDTH - (ypos + 10), 112, 159);
+			
+			if (!cl_vs_showaddons)
+			{
+				V_DrawString(12, ypos+58, V_ALLOWLOWERCASE|V_YELLOWMAP, "Players");
+				V_DrawRightAlignedString(BASEVIDWIDTH - 12, ypos+58, V_ALLOWLOWERCASE|V_YELLOWMAP, va("%i / %i", serverlist[joinnode].info.numberofplayer, serverlist[joinnode].info.maxplayer));
+				
+				INT32 i;
+				INT32 count = 0;
+				INT32 x = 14;
+				INT32 y = ypos + 68;
+				INT32 statuscolor = 1;
+				char player_name[MAXPLAYERNAME+1];
+				if (serverlist[joinnode].info.numberofplayer > 0)
+				{
+					for (i = 0; i < MAXPLAYERS; i++)
+					{
+						if (playerinfo[i].num < 255)
+						{
+							strncpy(player_name, playerinfo[i].name, MAXPLAYERNAME);
+							player_name[MAXPLAYERNAME] = '\0';
+							V_DrawThinString(x + 10, y, V_ALLOWLOWERCASE|V_6WIDTHSPACE, player_name);
+							
+							if (playerinfo[i].team == 0) { statuscolor = 112; } // playing
+							if (playerinfo[i].data & 0x20) { statuscolor = 54; } // tag IT
+							if (playerinfo[i].team == 1) { statuscolor = 35; } // ctf red team
+							if (playerinfo[i].team == 2) { statuscolor = 152; } // ctf blue team
+							if (playerinfo[i].team == 255) { statuscolor = 16; } // spectator or non-team
+							
+							V_DrawFill(x, y, 7, 7, 31);
+							V_DrawFill(x, y, 6, 6, statuscolor);
+							
+							y += 9;
+							count++;
+							if ((count == 11) || (count == 22))
+							{
+								x += 104;
+								y = ypos + 68;
+							}
+						}
+					}
+				}
+			}
+			else
+			{
+				V_DrawString(12, ypos+58, V_ALLOWLOWERCASE|V_YELLOWMAP, "Addons");
+
+#define charsonside (18)
+#define maxcharlen ((charsonside*2) + 3) // 3 for the 3 dots
+				INT32 i;
+				INT32 count = 0;
+				INT32 x = 14;
+				INT32 y = ypos + 68;
+				char file_name[MAX_WADPATH+1];
+				for (i = cl_vs_sa_scroll; i < fileneedednum; i++)
+				{
+					if (i & 1)
+						V_DrawFill(x,y-1,
+							288, 9,
+							156
+						);
+					
+					fileneeded_t addon_file = fileneeded[i];
+					strncpy(file_name, addon_file.filename, MAX_WADPATH);
+					if ((UINT8)(strlen(file_name)+1) > maxcharlen)
+						V_DrawThinString(x, y, V_ALLOWLOWERCASE|V_6WIDTHSPACE,
+							va("\x82[#%.2d]\x80: %.*s...%s",i+1, charsonside, file_name, file_name+strlen(file_name)-((charsonside+1)))
+						);
+					else
+						V_DrawThinString(x, y, V_ALLOWLOWERCASE|V_6WIDTHSPACE,
+							va("\x82[#%.2d]\x80: %s",i+1, file_name)
+						);
+
+					{
+						float file_size = ((float)addon_file.totalsize);
+						UINT8 size_mode = 0; // regular bytes
+						//in megabytes
+						if (file_size >= (1024.0f * 1024.0f))
+						{
+							size_mode = 1;
+							file_size /= (1024.0f * 1024.0f);
+						}
+						// KB
+						else if (file_size >= 1024.0f)
+						{
+							size_mode = 2;
+							file_size /= 1024.0f;
+						}
+
+						V_DrawRightAlignedThinString(x + 288,
+							y, V_YELLOWMAP|V_ALLOWLOWERCASE,
+							// "~" since its approx this size, we mightve lost some
+							// accuracy from only having 4 bytes carry the size
+							va("~%.1f %s", file_size, size_mode == 0 ? "b" : (size_mode == 2 ? "kb" : "mb"))
+						);
+					}
+
+					y += 9;
+					count++;
+					if (count == MAXBIGADDONS)
+					{
+						break;
+					}
+					// Cannot draw any more
+					if (count == MAXBIGADDONS*2)
+						break;
+				}
+
+				// reiterate again!!! Yes!!! Yay!!!
+				UINT32 totalsize = 0;
+				for (INT32 j = 0; j < fileneedednum; j++)
+					totalsize += fileneeded[j].totalsize;
+				totalsize = (float)totalsize;
+
+				UINT8 size_mode = 0; // regular bytes
+				//in megabytes
+				if (totalsize >= (1024.0f * 1024.0f))
+				{
+					size_mode = 1;
+					totalsize /= (1024.0f * 1024.0f);
+				}
+				// KB
+				else if (totalsize >= 1024.0f)
+				{
+					size_mode = 2;
+					totalsize /= 1024.0f;
+				}
+				
+				V_DrawRightAlignedThinString(BASEVIDWIDTH - 18, ypos + 59,
+					V_ALLOWLOWERCASE|V_YELLOWMAP,
+					va("~%.1f%s total", (float)totalsize, size_mode == 0 ? "b" : (size_mode == 2 ? "kb" : "mb"))
+				);
+
+				// draw the little arrows
+				// We probably have space for a scroll bar here now
+				if (fileneedednum >= (MAXBIGADDONS))
+				{
+					// up arrow
+					if (cl_vs_sa_scroll)
+						V_DrawRightAlignedThinString(BASEVIDWIDTH - 10,
+							(ypos+58) - (cl_vs_sa_animcount/5), V_YELLOWMAP,
+							"\x1A"
+						);
+					
+					if (cl_vs_sa_scroll != fileneedednum - ADDONSCROLLCAP)
+						V_DrawRightAlignedThinString(BASEVIDWIDTH - 10,
+							y-9 + (cl_vs_sa_animcount/5), V_YELLOWMAP,
+							"\x1B"
+						);
+				}
+			}
+#undef maxcharlen
+#undef charsonside
+
+			// Buttons
+			V_DrawFill(8, BASEVIDHEIGHT - (ypos+18), BASEVIDWIDTH - 16, 13, 159);
+			V_DrawThinString(
+				16, BASEVIDHEIGHT - (ypos+15),
+				V_ALLOWLOWERCASE, "[""\x82""ESC""\x80""] = Back"
+			);
+			if (fileneedednum > 0)
+			{
+				V_DrawCenteredThinString(
+					BASEVIDWIDTH/2, BASEVIDHEIGHT - (ypos+15),
+					V_ALLOWLOWERCASE,
+					va("[""\x82""SPACE""\x80""] = %s", (cl_vs_showaddons ? "Players" : "Addons"))
+				);
+			}
+			V_DrawRightAlignedThinString(
+				BASEVIDWIDTH - 12, BASEVIDHEIGHT - (ypos+15),
+				V_ALLOWLOWERCASE, "[""\x82""ENTER""\x80""] = Join"
+			);			
+		}
+		else if ((cl_mode == CL_CHECKFILES) || (cl_mode == CL_ASKFULLFILELIST))
+		{
+			INT32 totalfileslength;
+			INT32 checkcompletednum = 0;
+			INT32 i;
+
+			V_DrawCenteredString(BASEVIDWIDTH/2, BASEVIDHEIGHT-16-16, V_YELLOWMAP|V_ALLOWLOWERCASE, "Press ESC to abort");
+
+			//ima just count files here
+			if (fileneeded)
+			{
+				for (i = 0; i < fileneedednum; i++)
+					if (fileneeded[i].status != FS_NOTCHECKED)
+						checkcompletednum++;
+			}
+
+			// Check progress
+			V_DrawCenteredString(BASEVIDWIDTH/2, BASEVIDHEIGHT-16-24, V_YELLOWMAP|V_ALLOWLOWERCASE, "Checking server addon list...");
+			totalfileslength = (INT32)((checkcompletednum/(double)(fileneedednum)) * 256);
+			M_DrawTextBox(BASEVIDWIDTH/2-128-8, BASEVIDHEIGHT-16-8, 32, 1);
+			V_DrawFill(BASEVIDWIDTH/2-128, BASEVIDHEIGHT-16, 256, 8, 111);
+			V_DrawFill(BASEVIDWIDTH/2-128, BASEVIDHEIGHT-16, totalfileslength, 8, 96);
+			V_DrawCenteredString(BASEVIDWIDTH/2, BASEVIDHEIGHT-16, V_20TRANS|V_MONOSPACE|V_ALLOWLOWERCASE,
+				va(" %2u/%2u files",checkcompletednum,fileneedednum));
+        }
 		else if (filedownload.current != -1)
 		{
 			char tempname[28];
@@ -252,7 +565,7 @@ static void CL_DrawConnectionStatus(void)
 			const char *download_str = M_GetText("Downloading \"%s\"");
 #endif
 
-			V_DrawCenteredString(BASEVIDWIDTH/2, BASEVIDHEIGHT-16-24, V_ALLOWLOWERCASE|V_YELLOWMAP,
+			V_DrawCenteredString(BASEVIDWIDTH/2, BASEVIDHEIGHT-46-24, V_ALLOWLOWERCASE|V_YELLOWMAP,
 				va(download_str, tempname));
 
 			// Rusty: actually lets do this instead
@@ -272,17 +585,19 @@ static void CL_DrawConnectionStatus(void)
 					strlcpy(tempname, http_source, sizeof(tempname));
 				}
 
-				V_DrawCenteredString(BASEVIDWIDTH/2, BASEVIDHEIGHT-16-16, V_ALLOWLOWERCASE|V_YELLOWMAP,
+				V_DrawCenteredString(BASEVIDWIDTH/2, BASEVIDHEIGHT-46-16, V_ALLOWLOWERCASE|V_YELLOWMAP,
 					va(M_GetText("from %s"), tempname));
 			}
 			else
 			{
-				V_DrawCenteredString(BASEVIDWIDTH/2, BASEVIDHEIGHT-16-16, V_ALLOWLOWERCASE|V_YELLOWMAP,
+				V_DrawCenteredString(BASEVIDWIDTH/2, BASEVIDHEIGHT-46-16, V_ALLOWLOWERCASE|V_YELLOWMAP,
 					M_GetText("from the server"));
 			}
+            DrawFileProgress(file, BASEVIDHEIGHT-46);
 
-			DrawFileProgress(file, BASEVIDHEIGHT-16);
-		}
+            V_DrawCenteredString(BASEVIDWIDTH/2, BASEVIDHEIGHT-16-14, V_ALLOWLOWERCASE|V_YELLOWMAP, "Total Progress");
+			DrawOverallProgress(BASEVIDHEIGHT-16);
+        }
 		else
 		{
 			if (snake)
@@ -571,7 +886,10 @@ static boolean UseDirectDownloader(void)
 static void DoLoadFiles(void)
 {
 	Snake_Free(&snake);
-
+	if (S_MusicExists(servmus_3,false,true))
+		ChangeServMusic(servmus_3, true,true);
+	else
+		ChangeServMusic(servmus_2, false,false);
 	cl_mode = CL_LOADFILES;
 }
 
@@ -583,6 +901,10 @@ static void AbortConnection(void)
 	D_QuitNetGame();
 	CL_Reset();
 	D_StartTitle();
+	if (attemptingrejoin)
+		M_RejoinMenu(-1);
+	else if (cv_returnfromconnect.value)
+		M_ConnectMenu(-1);
 
 	// Will be reset by caller. Signals refusal.
 	cl_mode = CL_ABORTED;
@@ -757,6 +1079,7 @@ static void ShowDownloadConsentMessage(void)
 		if (IsFileDownloadable(&fileneeded[i]))
 			totalsize += fileneeded[i].totalsize;
 	}
+    filedownload.totalsize = totalsize;
 
 	const char *downloadsize = GetPrintableFileSize(totalsize);
 
@@ -777,6 +1100,10 @@ static void ShowDownloadConsentMessage(void)
 		), downloadsize), M_ConfirmConnect, MM_EVENTHANDLER);
 
 	cl_mode = CL_CONFIRMCONNECT;
+	if (S_MusicExists(servmus_3,false,true))
+		ChangeServMusic(servmus_3, true,true);
+	else
+		ChangeServMusic(servmus_2, false,false);
 	curfadevalue = 0;
 }
 
@@ -879,10 +1206,14 @@ static boolean CL_FinishedFileList(void)
 				"Press ENTER to continue\nor ESC to cancel.\n\n"
 			), M_ConfirmConnect, MM_EVENTHANDLER);
 			cl_mode = CL_CONFIRMCONNECT;
+			if (S_MusicExists(servmus_3,false,true))
+				ChangeServMusic(servmus_3, true,true);
+			else
+				ChangeServMusic(servmus_2, false,false);
 			curfadevalue = 0;
 		}
 		else
-			cl_mode = CL_LOADFILES;
+			DoLoadFiles();
 	}
 	else
 	{
@@ -971,7 +1302,7 @@ static const char * InvalidServerReason (serverinfo_pak *info)
 		case REFUSE_SLOTS_FULL:
 			return va(
 					"Maximum players reached: %d\n" EOT,
-					info->maxplayer - D_NumBots());
+					info->maxplayer);
 		default:
 			if (info->refusereason)
 			{
@@ -1015,6 +1346,7 @@ static boolean CL_ServerConnectionSearchTicker(tic_t *asksent)
 			if (i < 0)
 				return true;
 		}
+		joinnode = i;
 
 		if (client)
 		{
@@ -1052,7 +1384,8 @@ static boolean CL_ServerConnectionSearchTicker(tic_t *asksent)
 				return true;
 			}
 
-			cl_mode = CL_CHECKFILES;
+			cl_mode = cv_showserverinfo.value ? CL_VIEWSERVER : CL_CHECKFILES;
+			ChangeServMusic(servmus_1, true,false);
 		}
 		else
 		{
@@ -1132,7 +1465,10 @@ static boolean CL_ServerConnectionTicker(const char *tmpsave, tic_t *oldtic, tic
 
 		case CL_ASKFULLFILELIST:
 			if (cl_lastcheckedfilecount == UINT16_MAX) // All files retrieved
-				cl_mode = CL_CHECKFILES;
+			{
+				cl_mode = cv_showserverinfo.value ? CL_VIEWSERVER : CL_CHECKFILES;
+				ChangeServMusic(servmus_1, true,false);
+			}
 			else if (fileneedednum != cl_lastcheckedfilecount || I_GetTime() >= *asksent)
 			{
 				if (CL_AskFileList(fileneedednum))
@@ -1270,6 +1606,85 @@ static boolean CL_ServerConnectionTicker(const char *tmpsave, tic_t *oldtic, tic
 					G_MapEventsToControls(&events[eventtail]);
 			}
 		}
+		
+		if (cl_mode == CL_VIEWSERVER)
+		{
+			if (gamekeydown[KEY_ENTER])
+				cl_mode = CL_CHECKFILES;
+			else if (gamekeydown[KEY_ESCAPE])
+				cl_mode = CL_ABORTED;
+
+			// SURELY i can write better code than this...
+			if (gamekeydown[KEY_SPACE] && fileneedednum)
+			{
+				if (!cl_vs_sa_tapped)
+				{
+					cl_vs_showaddons = !cl_vs_showaddons;
+					S_StartSound(NULL, sfx_menu1);
+				}
+				cl_vs_sa_tapped = true;
+			}
+			else if (!(cl_vs_showaddons && fileneedednum > MAXBIGADDONS))
+				cl_vs_sa_tapped = false;
+			
+			// i never said my C code was GOOD...
+			// maybe some macros could clean this up
+			if (cl_vs_showaddons && fileneedednum > MAXBIGADDONS)
+			{
+				if (gamekeydown[KEY_DOWNARROW])
+				{
+					if (!cl_vs_sa_tapped || cl_vs_sa_scrolltime >= TICRATE>>1)
+					{
+						INT32 cap = fileneedednum - ADDONSCROLLCAP;
+						if (cl_vs_sa_scroll != cap)
+						{
+							cl_vs_sa_scroll += 1;
+							S_StartSound(NULL, sfx_menu1);
+						}
+						cl_vs_sa_scroll = max(0,min(cl_vs_sa_scroll, cap));
+						if (!cl_vs_sa_tapped) { cl_vs_sa_scrolltime = 0; }
+					}
+					cl_vs_sa_tapped = true;
+					cl_vs_sa_scrolltime++;
+				}
+				else if (gamekeydown[KEY_UPARROW])
+				{
+					if (!cl_vs_sa_tapped || cl_vs_sa_scrolltime >= TICRATE>>1)
+					{
+						if (cl_vs_sa_scroll)
+						{
+							cl_vs_sa_scroll -= 1;
+							S_StartSound(NULL, sfx_menu1);
+						}
+						if (cl_vs_sa_scroll < 0) { cl_vs_sa_scroll = 0; }
+						if (!cl_vs_sa_tapped) { cl_vs_sa_scrolltime = 0; } 
+					}
+					cl_vs_sa_tapped = true;
+					cl_vs_sa_scrolltime++;
+				}
+				else if (!gamekeydown[KEY_SPACE]) // Bruh
+				{
+					cl_vs_sa_tapped = false;
+					cl_vs_sa_scrolltime = 0;
+				}
+			}
+			else
+			{
+				cl_vs_sa_scroll = 0;
+				cl_vs_sa_scrolltime = 0;
+			}
+
+			if (--cl_vs_sa_animcount <= 0)
+				cl_vs_sa_animcount = 8;
+		}
+		else // Cool
+		{
+			cl_vs_showaddons = false;
+			cl_vs_sa_tapped = false;
+			cl_vs_sa_scroll = 0;
+			cl_vs_sa_scrolltime = 0;
+			cl_vs_sa_animcount = 0;
+		}
 
 		boolean abortConnection = gamekeydown[KEY_ESCAPE] || gamekeydown[KEY_JOY1+1] || cl_mode == CL_ABORTED;
 
@@ -1296,7 +1711,7 @@ static boolean CL_ServerConnectionTicker(const char *tmpsave, tic_t *oldtic, tic
 
 		*oldtic = I_GetTime();
 
-		if (client && cl_mode != CL_CONNECTED && cl_mode != CL_ABORTED)
+		if (client && !(cl_mode == CL_CONNECTED || cl_mode == CL_ABORTED))
 		{
 			if (!snake)
 			{
@@ -1418,6 +1833,25 @@ void CL_ConnectToServer(void)
 	DEBFILE(va("Synchronisation Finished\n"));
 
 	displayplayer = consoleplayer;
+
+	// At this point we've succesfully joined the server, if we joined by IP (ie: a valid joinedIP string), save it!
+	// TODO: using cv_servername wont properly fetch the server name if we're still in waitingforplayers
+	strcpy(tmpsave, cv_servername.string);
+	tmpsave[255] = '\0';
+
+	// No IP? Try to find it then!
+	if (I_GetNodeAddress && !joinedIP[0])
+	{
+		const char* address = I_GetNodeAddress(servernode);
+		strcpy(joinedIP, address);
+	}
+
+	if (joinedIP[0])	// false if we have "" which is \0
+	{
+		M_AddToJoinedIPs(joinedIP, tmpsave);
+	}
+
+	joinedIP[0] = '\0';	// And empty this for good measure regardless of whether or not we actually used it.
 }
 
 /** Called when a PT_SERVERINFO packet is received
@@ -1440,6 +1874,15 @@ void PT_ServerInfo(SINT8 node)
 		[sizeof netbuffer->u.serverinfo.gametypename - 1] = '\0';
 
 	SL_InsertServer(&netbuffer->u.serverinfo, node);
+}
+
+void PT_PlayerInfo(SINT8 node)
+{
+	(void)node;
+	
+	INT32 i;
+	for (i = 0; i < MAXPLAYERS; i++)
+		playerinfo[i] = netbuffer->u.playerinfo[i];
 }
 
 // Helper function for packets that should only be sent by the server

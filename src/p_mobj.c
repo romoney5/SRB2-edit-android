@@ -66,7 +66,7 @@ void P_RunCachedActions(void)
 		var2 = states[ac->statenum].var2;
 		astate = &states[ac->statenum];
 		if (ac->mobj && !P_MobjWasRemoved(ac->mobj)) // just in case...
-			states[ac->statenum].action.acp1(ac->mobj);
+			states[ac->statenum].action(ac->mobj);
 		next = ac->next;
 		Z_Free(ac);
 	}
@@ -475,12 +475,12 @@ static boolean P_SetPlayerMobjState(mobj_t *mobj, statenum_t state)
 		// Modified handling.
 		// Call action functions when the state is set
 
-		if (st->action.acp1)
+		if (st->action)
 		{
 			var1 = st->var1;
 			var2 = st->var2;
 			astate = st;
-			st->action.acp1(mobj);
+			st->action(mobj);
 
 			// woah. a player was removed by an action.
 			// this sounds like a VERY BAD THING, but there's nothing we can do now...
@@ -617,12 +617,12 @@ boolean P_SetMobjState(mobj_t *mobj, statenum_t state)
 		// Modified handling.
 		// Call action functions when the state is set
 
-		if (st->action.acp1)
+		if (st->action)
 		{
 			var1 = st->var1;
 			var2 = st->var2;
 			astate = st;
-			st->action.acp1(mobj);
+			st->action(mobj);
 			if (P_MobjWasRemoved(mobj))
 				return false;
 		}
@@ -1413,29 +1413,51 @@ void P_CheckGravity(mobj_t *mo, boolean affect)
 	}
 }
 
+static angle_t P_AngleLerp(fixed_t frac, angle_t from, angle_t to)
+{
+	return from + FixedMul(to - from, frac);
+}
+
 //
 // P_SetPitchRollFromSlope
 //
 void P_SetPitchRollFromSlope(mobj_t *mo, pslope_t *slope)
 {
-#if 0
+	angle_t dest_pitch = 0;
+	angle_t dest_roll = 0;
+	angle_t dest_frac = (mo->eflags & MFE_JUSTHITFLOOR) ? FRACUNIT : FRACUNIT/4;
+
 	if (slope)
 	{
 		fixed_t tempz = slope->normal.z;
 		fixed_t tempy = slope->normal.y;
 		fixed_t tempx = slope->normal.x;
 
-		mo->pitch = R_PointToAngle2(0, 0, FixedSqrt(FixedMul(tempy, tempy) + FixedMul(tempz, tempz)), tempx);
-		mo->roll = R_PointToAngle2(0, 0, tempz, tempy);
+		dest_pitch = R_PointToAngle2(0, 0, FixedSqrt(FixedMul(tempy, tempy) + FixedMul(tempz, tempz)), tempx);
+		dest_roll = R_PointToAngle2(0, 0, tempz, tempy);
+	}
+
+	if (cv_pitchroll_easing.value)
+	{
+		mo->pitch = P_AngleLerp(dest_frac, mo->pitch, dest_pitch);
+		mo->roll = P_AngleLerp(dest_frac, mo->roll, dest_roll);
 	}
 	else
 	{
-		mo->pitch = mo->roll = 0;
+		mo->pitch = dest_pitch;
+		mo->roll = dest_roll;
 	}
-#else
-	(void)mo;
-	(void)slope;
-#endif
+}
+
+//
+// P_SetPitchRoll
+//
+void P_SetPitchRoll(mobj_t *mo, angle_t pitch, angle_t yaw)
+{
+	pitch = InvAngle(pitch);
+	yaw >>= ANGLETOFINESHIFT;
+	mo->roll  = FixedMul(pitch, FINESINE   (yaw));
+	mo->pitch = FixedMul(pitch, FINECOSINE (yaw));
 }
 
 #define STOPSPEED (FRACUNIT)
@@ -1815,6 +1837,12 @@ void P_XYMovement(mobj_t *mo)
 				{
 					mo->momz = transfermomz;
 					mo->standingslope = NULL;
+
+					P_SetPitchRoll(mo, ANGLE_90,
+								transferslope->xydirection
+								+ (transferslope->zangle
+									& ANGLE_180));
+					
 					if (player)
 					{
 						player->powers[pw_justlaunched] = 2;
@@ -1935,6 +1963,7 @@ void P_XYMovement(mobj_t *mo)
 			mo->y = mo->target->y + FixedMul(FINESINE(fa),mo->target->radius);
 		}
 
+		mo->pitch = mo->roll = 0;
 		mo->momx = mo->momy = 0;
 		P_SetThingPosition(mo);
 	}
@@ -3516,7 +3545,7 @@ boolean P_CameraThinker(player_t *player, camera_t *thiscam, boolean resetcalled
 		if (!P_TryCameraMove(thiscam->x + thiscam->momx, thiscam->y + thiscam->momy, thiscam)) // Thanks for the greatly improved camera, Lach -- Sev
 		{ // Never fails for 2D mode.
 			mobj_t dummy;
-			dummy.thinker.function.acp1 = (actionf_p1)P_MobjThinker;
+			dummy.thinker.function = (actionf_p1)P_MobjThinker;
 			dummy.subsector = thiscam->subsector;
 			dummy.x = thiscam->x;
 			dummy.y = thiscam->y;
@@ -7114,6 +7143,7 @@ static boolean P_DrownNumbersSceneryThink(mobj_t *mobj)
 			mobj->eflags |= MFE_VERTICALFLIP;
 	}
 	else
+        // the code should really be scaling with shieldscale like in P_CheckUnderwaterAndSpaceTimer, not with scale
 		mobj->z = mobj->target->z + (mobj->target->height) + FixedMul(8*FRACUNIT, mobj->target->scale); // Adjust height for height changes
 
 	if (mobj->threshold <= 35)
@@ -9884,13 +9914,13 @@ static void P_FiringThink(mobj_t *mobj)
 	if (mobj->health <= 0)
 		return;
 
-	if (mobj->state->action.acp1 == (actionf_p1)A_Boss1Laser)
+	if (mobj->state->action == (actionf_p1)A_Boss1Laser)
 	{
 		if (mobj->state->tics > 1)
 		{
 			var1 = mobj->state->var1;
 			var2 = mobj->state->var2 & 65535;
-			mobj->state->action.acp1(mobj);
+			mobj->state->action(mobj);
 		}
 	}
 	else if (leveltime & 1) // Fire mode
@@ -10193,6 +10223,37 @@ void P_MobjThinker(mobj_t *mobj)
 				// fade out when nearing the end of fuse...
 				mobj->frame = (mobj->frame & ~FF_TRANSMASK) | (((NUMTRANSMAPS-1) - mobj->fuse / 2) << FF_TRANSSHIFT);
 		}
+	}
+
+	// Bad place to put this i feel
+	if (cv_pitchroll_easing.value && !P_IsObjectOnGround(mobj) && (((mobj->flags & MF_NOGRAVITY)|(mobj->eflags & MFE_NOPITCHROLLEASING)) == 0))
+	{
+		boolean canease = true; //(mobj->momz * P_MobjFlip(mobj) >= FixedMul(-3*FRACUNIT, mobj->scale));
+		
+		// dont make yourself up-right if youre still going up from a wall transfer
+		if (mobj->player != NULL)
+		{
+			angle_t rolltotal = mobj->pitch + mobj->roll;
+			if (rolltotal > ANGLE_180)
+				rolltotal -= ANGLE_180;
+			
+			if (rolltotal == ANGLE_90 && mobj->momz * P_MobjFlip(mobj) > 0)
+				canease = false;
+		}
+		if (canease)
+		{
+			static fixed_t lerpfrac = FRACUNIT/16;
+			mobj->pitch = P_AngleLerp(lerpfrac, mobj->pitch, 0);
+			mobj->roll = P_AngleLerp(lerpfrac, mobj->roll, 0);
+		}
+	}
+	mobj->eflags &= ~MFE_NOPITCHROLLEASING;
+
+	// possibly also a bad place to do this, but Lua has
+	// no other way to reset all mobj interpolation
+	if (mobj->resetinterp)
+	{
+		R_ResetMobjInterpolationState(mobj);
 	}
 
 	// Special thinker for scenery objects
@@ -10657,7 +10718,7 @@ mobj_t *P_SpawnMobj(fixed_t x, fixed_t y, fixed_t z, mobjtype_t type, ...)
 	}
 
 	// this is officially a mobj, declared as soon as possible.
-	mobj->thinker.function.acp1 = (actionf_p1)P_MobjThinker;
+	mobj->thinker.function = (actionf_p1)P_MobjThinker;
 	mobj->type = type;
 	mobj->info = info;
 
@@ -10843,7 +10904,7 @@ mobj_t *P_SpawnMobj(fixed_t x, fixed_t y, fixed_t z, mobjtype_t type, ...)
 					ball->threshold = ball->radius + mobj->radius + FixedMul(ball->info->painchance, ball->scale);
 
 					var1 = ball->state->var1, var2 = ball->state->var2;
-					ball->state->action.acp1(ball);
+					ball->state->action(ball);
 				}
 			}
 			break;
@@ -11065,7 +11126,7 @@ mobj_t *P_SpawnMobj(fixed_t x, fixed_t y, fixed_t z, mobjtype_t type, ...)
 	}
 
 	// Call action functions when the state is set
-	if (st->action.acp1 && (mobj->flags & MF_RUNSPAWNFUNC))
+	if (st->action && (mobj->flags & MF_RUNSPAWNFUNC))
 	{
 		if (levelloading)
 		{
@@ -11080,7 +11141,7 @@ mobj_t *P_SpawnMobj(fixed_t x, fixed_t y, fixed_t z, mobjtype_t type, ...)
 			var1 = st->var1;
 			var2 = st->var2;
 			astate = st;
-			st->action.acp1(mobj);
+			st->action(mobj);
 			// DANGER! This can cause P_SpawnMobj to return NULL!
 			// Avoid using MF_RUNSPAWNFUNC on mobjs whose spawn state expects target or tracer to already be set!
 			if (P_MobjWasRemoved(mobj))
@@ -11128,7 +11189,7 @@ static precipmobj_t *P_SpawnPrecipMobj(fixed_t x, fixed_t y, fixed_t z, mobjtype
 	mobj->z = z;
 	mobj->momz = mobjinfo[type].speed;
 
-	mobj->thinker.function.acp1 = (actionf_p1)P_NullPrecipThinker;
+	mobj->thinker.function = (actionf_p1)P_NullPrecipThinker;
 	P_AddThinker(THINK_PRECIP, &mobj->thinker);
 
 	CalculatePrecipFloor(mobj);
@@ -11149,14 +11210,14 @@ static inline precipmobj_t *P_SpawnRainMobj(fixed_t x, fixed_t y, fixed_t z, mob
 {
 	precipmobj_t *mo = P_SpawnPrecipMobj(x,y,z,type);
 	mo->precipflags |= PCF_RAIN;
-	//mo->thinker.function.acp1 = (actionf_p1)P_RainThinker;
+	//mo->thinker.function = (actionf_p1)P_RainThinker;
 	return mo;
 }
 
 static inline precipmobj_t *P_SpawnSnowMobj(fixed_t x, fixed_t y, fixed_t z, mobjtype_t type)
 {
 	precipmobj_t *mo = P_SpawnPrecipMobj(x,y,z,type);
-	//mo->thinker.function.acp1 = (actionf_p1)P_SnowThinker;
+	//mo->thinker.function = (actionf_p1)P_SnowThinker;
 	return mo;
 }
 
@@ -11310,7 +11371,7 @@ void P_RemovePrecipMobj(precipmobj_t *mobj)
 void P_RemoveSavegameMobj(mobj_t *mobj)
 {
 	// unlink from sector and block lists
-	if (((thinker_t *)mobj)->function.acp1 == (actionf_p1)P_NullPrecipThinker)
+	if (((thinker_t *)mobj)->function == (actionf_p1)P_NullPrecipThinker)
 	{
 		P_UnsetPrecipThingPosition((precipmobj_t *)mobj);
 
@@ -14299,7 +14360,7 @@ mobj_t *P_SPMAngle(mobj_t *source, mobjtype_t type, angle_t angle, UINT8 allowai
 //
 void P_FlashPal(player_t *pl, UINT16 type, UINT16 duration)
 {
-	if (!pl)
+	if (!pl || !cv_flashes.value)
 		return;
 	pl->flashcount = duration;
 	pl->flashpal = type;

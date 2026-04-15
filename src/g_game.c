@@ -49,6 +49,7 @@
 #include "m_cond.h" // condition sets
 #include "lua_script.h"
 #include "r_fps.h" // frame interpolation/uncapped
+#include "screen.h" // BASEVID*
 
 #include "lua_hud.h"
 #include "lua_libs.h"
@@ -317,6 +318,16 @@ consvar_t cv_chatbacktint = CVAR_INIT ("chatbacktint", "On", CV_SAVE, CV_OnOff, 
 static CV_PossibleValue_t consolechat_cons_t[] = {{0, "Window"}, {1, "Console"}, {2, "Window (Hidden)"}, {0, NULL}};
 consvar_t cv_consolechat = CVAR_INIT ("chatmode", "Window", CV_SAVE, consolechat_cons_t, NULL);
 
+// customizable chat
+static CV_PossibleValue_t chatx_cons_t[] = {{-BASEVIDWIDTH/2, "MIN"}, {BASEVIDWIDTH, "MAX"}, {0, NULL}};
+static CV_PossibleValue_t chaty_cons_t[] = {{-BASEVIDHEIGHT/2, "MIN"}, {BASEVIDHEIGHT, "MAX"}, {0, NULL}};
+static CV_PossibleValue_t chats1_cons_t[] = {{V_SNAPTOLEFT, "Left"}, {V_SNAPTORIGHT, "Right"}, {0, NULL}};
+static CV_PossibleValue_t chats2_cons_t[] = {{V_SNAPTOTOP, "Top"}, {V_SNAPTOBOTTOM, "Bottom"}, {0, NULL}};
+consvar_t cv_chatx = CVAR_INIT ("chatx", "13", CV_SAVE|CV_CLIENT, chatx_cons_t, NULL);
+consvar_t cv_chaty = CVAR_INIT ("chaty", "169", CV_SAVE|CV_CLIENT, chaty_cons_t, NULL);
+consvar_t cv_chats1 = CVAR_INIT ("chatleftrightsnapping", "Left", CV_SAVE|CV_CLIENT, chats1_cons_t, NULL);
+consvar_t cv_chats2 = CVAR_INIT ("chatupdownsnapping", "Bottom", CV_SAVE|CV_CLIENT, chats2_cons_t, NULL);
+
 // Pause game upon window losing focus
 consvar_t cv_pauseifunfocused = CVAR_INIT ("pauseifunfocused", "Yes", CV_SAVE, CV_YesNo, NULL);
 
@@ -324,6 +335,8 @@ consvar_t cv_instantretry = CVAR_INIT ("instantretry", "No", CV_SAVE, CV_YesNo, 
 
 consvar_t cv_crosshair = CVAR_INIT ("crosshair", "Cross", CV_SAVE, crosshair_cons_t, NULL);
 consvar_t cv_crosshair2 = CVAR_INIT ("crosshair2", "Cross", CV_SAVE, crosshair_cons_t, NULL);
+consvar_t cv_crosshair_invert = CVAR_INIT ("crosshair_invert", "No", CV_SAVE|CV_CLIENT, CV_YesNo, NULL);
+consvar_t cv_crosshair2_invert = CVAR_INIT ("crosshair2_invert", "No", CV_SAVE|CV_CLIENT, CV_YesNo, NULL);
 consvar_t cv_invertmouse = CVAR_INIT ("invertmouse", "Off", CV_SAVE, CV_OnOff, NULL);
 consvar_t cv_alwaysfreelook = CVAR_INIT ("alwaysmlook", "On", CV_SAVE, CV_OnOff, NULL);
 consvar_t cv_invertmouse2 = CVAR_INIT ("invertmouse2", "Off", CV_SAVE, CV_OnOff, NULL);
@@ -345,10 +358,11 @@ consvar_t cv_useranalog[2] = {
 };
 
 // deez New User eXperiences
+// Dont push this to git
 static CV_PossibleValue_t directionchar_cons_t[] = {{0, "Camera"}, {1, "Movement"}, {2, "Simple Locked"}, {0, NULL}};
 consvar_t cv_directionchar[2] = {
-	CVAR_INIT ("directionchar", "Movement", CV_SAVE|CV_CALL, directionchar_cons_t, DirectionChar_OnChange),
-	CVAR_INIT ("directionchar2", "Movement", CV_SAVE|CV_CALL, directionchar_cons_t, DirectionChar2_OnChange),
+	CVAR_INIT ("directionchar", "Movement", CV_SAVE|CV_CALL|CV_ALLOWLUA, directionchar_cons_t, DirectionChar_OnChange),
+	CVAR_INIT ("directionchar2", "Movement", CV_SAVE|CV_CALL|CV_ALLOWLUA, directionchar_cons_t, DirectionChar2_OnChange),
 };
 consvar_t cv_autobrake = CVAR_INIT ("autobrake", "On", CV_SAVE|CV_CALL, CV_OnOff, AutoBrake_OnChange);
 consvar_t cv_autobrake2 = CVAR_INIT ("autobrake2", "On", CV_SAVE|CV_CALL, CV_OnOff, AutoBrake2_OnChange);
@@ -422,6 +436,9 @@ consvar_t cv_fireaxis2 = CVAR_INIT ("joyaxis2_fire", "Z-Rudder", CV_SAVE, joyaxi
 consvar_t cv_firenaxis2 = CVAR_INIT ("joyaxis2_firenormal", "Z-Axis", CV_SAVE, joyaxis_cons_t, NULL);
 consvar_t cv_deadzone2 = CVAR_INIT ("joy_deadzone2", "0.125", CV_FLOAT|CV_SAVE, zerotoone_cons_t, NULL);
 consvar_t cv_digitaldeadzone2 = CVAR_INIT ("joy_digdeadzone2", "0.25", CV_FLOAT|CV_SAVE, zerotoone_cons_t, NULL);
+
+// disable wipes entirely
+consvar_t cv_wipes = CVAR_INIT ("wipes", "On", CV_SAVE|CV_CLIENT, CV_OnOff, NULL);
 
 player_t *seenplayer; // player we're aiming at right now
 
@@ -1246,6 +1263,7 @@ void G_BuildTiccmd(ticcmd_t *cmd, INT32 realtics, UINT8 ssplayer)
 		turnright = turnright || (lookjoystickvector->xaxis > 0);
 		turnleft = turnleft || (lookjoystickvector->xaxis < 0);
 	}
+
 	forward = side = 0;
 
 	// use two stage accelerative turning
@@ -1445,13 +1463,16 @@ void G_BuildTiccmd(ticcmd_t *cmd, INT32 realtics, UINT8 ssplayer)
 		return;
 	}
 
-	// Centerview can be a toggle in simple mode!
+	// Center view toggling!
+	// [SRB2-edit] this has ZERO RIGHTS to be
+	// a simple mode only feature. It is now for all playstyles.
 	{
 		static boolean last_centerviewdown[2], centerviewhold[2]; // detect taps for toggle behavior
 		boolean down = PLAYERINPUTDOWN(ssplayer, GC_CENTERVIEW);
 
-		if (!(controlstyle == CS_SIMPLE && cv_cam_centertoggle[forplayer].value))
-			centerviewdown = down;
+		if (cv_cam_centertoggle[forplayer].value == 0) {
+				centerviewdown = down;
+			}
 		else
 		{
 			if (down && !last_centerviewdown[forplayer])
@@ -1784,6 +1805,22 @@ void G_BuildTiccmd(ticcmd_t *cmd, INT32 realtics, UINT8 ssplayer)
 
 		cmd->angleturn = orighookangle;
 
+		// Accel bug (for the funny)
+		/*
+		if (cmd->forwardmove != 0 && cmd->sidemove != 0) {
+			if (cmd->forwardmove > 0) {
+				cmd->forwardmove = 50;
+			} else {
+				cmd->forwardmove = -50;
+			}
+
+			if (cmd->sidemove > 0) {
+				cmd->sidemove = 50;
+			} else {
+				cmd->sidemove = -50;
+			}
+		}
+		*/
 		LUA_HookTiccmd(player, cmd, HOOK(PlayerCmd));
 
 		extra = cmd->angleturn - orighookangle;
@@ -1910,6 +1947,7 @@ void G_DoLoadLevel(boolean resetplayer)
 
 	// Make sure objectplace is OFF when you first start the level!
 	OP_ResetObjectplace();
+    freezelevelthinkers = false;
 	demosynced = true;
 
 	levelstarttic = gametic; // for time calculation
@@ -3176,6 +3214,7 @@ void G_DoReborn(INT32 playernum)
 
 	// Make sure objectplace is OFF when you first start the level!
 	OP_ResetObjectplace();
+    freezelevelthinkers = false;
 
 	// Tailsbot
 	if (player->bot == BOT_2PAI || player->bot == BOT_2PHUMAN)

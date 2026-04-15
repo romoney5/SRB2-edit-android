@@ -36,10 +36,19 @@ CV_PossibleValue_t gif_dynamicdelay_cons_t[] = {
 	{2, "Accurate, experimental"},
 {0, NULL}};
 
+// in MB
+CV_PossibleValue_t gif_maxsize_cons_t[] = {
+	{1, "MIN"},
+	{300, "MAX"},
+	{0, "Don\'t cap"},
+{0, NULL}};
+
 consvar_t cv_gif_optimize = CVAR_INIT ("gif_optimize", "On", CV_SAVE, CV_OnOff, NULL);
 consvar_t cv_gif_downscale =  CVAR_INIT ("gif_downscale", "On", CV_SAVE, CV_OnOff, NULL);
 consvar_t cv_gif_dynamicdelay = CVAR_INIT ("gif_dynamicdelay", "On", CV_SAVE, gif_dynamicdelay_cons_t, NULL);
 consvar_t cv_gif_localcolortable =  CVAR_INIT ("gif_localcolortable", "On", CV_SAVE, CV_OnOff, NULL);
+consvar_t cv_gif_maxsize =  CVAR_INIT ("gif_maxsize", "10", CV_SAVE|CV_CLIENT, gif_maxsize_cons_t, NULL);
+consvar_t cv_gif_rolling_buffer =  CVAR_INIT ("gif_rolling", "Off", CV_SAVE|CV_CLIENT, CV_OnOff, NULL);
 
 #ifdef HAVE_ANIGIF
 static boolean gif_optimize = false; // So nobody can do something dumb
@@ -58,7 +67,7 @@ static precise_t gif_prevframetime = 0;
 static UINT32 gif_delayus = 0; // "us" is microseconds
 static UINT8 gif_writeover = 0;
 
-
+static boolean gif_paused = false;
 
 // OPTIMIZE gif output
 // ---
@@ -755,6 +764,7 @@ void GIF_frame(void)
 	GIF_framewrite();
 }
 
+const float kMb = 1024.f * 1024.f;
 //
 // GIF_close
 // closes output GIF
@@ -766,6 +776,12 @@ INT32 GIF_close(void)
 
 	// final terminator.
 	fwrite(";", 1, 1, gif_out);
+	
+	//returns bytes
+	unsigned long int orig_gif_size = ftell(gif_out);
+	float gif_size = (float)orig_gif_size;
+    gif_size /= kMb;
+
 	fclose(gif_out);
 	gif_out = NULL;
 
@@ -781,7 +797,30 @@ INT32 GIF_close(void)
 		Z_Free(giflzw_hashTable);
 	giflzw_hashTable = NULL;
 
-	CONS_Printf(M_GetText("Animated gif closed; wrote %d frames\n"), gif_frames);
+	CONS_Printf(M_GetText("Animated gif closed; wrote %d frames (%0.2f MB)\n"), gif_frames,
+        gif_size
+    );
 	return 1;
 }
+
+// Getter/setters
+long int GIF_ReturnSizeBecauseImTooGoodAtC(void)
+{
+	return (moviemode == MM_GIF) ? ftell(gif_out) : 0;
+}
+
+void GIF_SetRecordingPaused(boolean new_paused)
+{
+	// not recording a gif so.... why are you usin this??
+	if (moviemode != MM_GIF)
+		gif_paused = false;
+	else
+		gif_paused = new_paused;
+}
+
+boolean GIF_RecordingPaused(void)
+{
+	return (moviemode == MM_GIF) ? gif_paused : false;
+}
+
 #endif //ifdef HAVE_ANIGIF

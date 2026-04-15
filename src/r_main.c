@@ -36,6 +36,7 @@
 #include "r_main.h"
 #include "i_system.h" // I_GetPreciseTime
 #include "r_fps.h" // Frame interpolation/uncapped
+#include "m_easing.h"
 
 #ifdef HWRENDER
 #include "hardware/hw_main.h"
@@ -63,7 +64,7 @@ size_t framecount;
 size_t loopcount;
 
 fixed_t viewx, viewy, viewz;
-angle_t viewangle, aimingangle;
+angle_t viewangle, aimingangle, viewroll, viewfovadd;
 fixed_t viewcos, viewsin;
 sector_t *viewsector;
 player_t *viewplayer;
@@ -72,6 +73,7 @@ mobj_t *r_viewmobj;
 boolean r_renderwalls;
 boolean r_renderfloors;
 boolean r_renderthings;
+boolean r_inskybox;
 
 fixed_t rendertimefrac;
 fixed_t renderdeltatics;
@@ -152,12 +154,14 @@ consvar_t cv_chasecam = CVAR_INIT ("chasecam", "On", CV_CALL, CV_OnOff, ChaseCam
 consvar_t cv_chasecam2 = CVAR_INIT ("chasecam2", "On", CV_CALL, CV_OnOff, ChaseCam2_OnChange);
 consvar_t cv_flipcam = CVAR_INIT ("flipcam", "No", CV_SAVE|CV_CALL|CV_NOINIT, CV_YesNo, FlipCam_OnChange);
 consvar_t cv_flipcam2 = CVAR_INIT ("flipcam2", "No", CV_SAVE|CV_CALL|CV_NOINIT, CV_YesNo, FlipCam2_OnChange);
+consvar_t cv_ringracers_quakes = CVAR_INIT ("rr_quakes", "Yes", CV_SAVE|CV_CALL|CV_CLIENT, CV_YesNo, NULL);
 
 consvar_t cv_shadow = CVAR_INIT ("shadow", "On", CV_SAVE, CV_OnOff, NULL);
 consvar_t cv_skybox = CVAR_INIT ("skybox", "On", CV_SAVE, CV_OnOff, NULL);
 consvar_t cv_allowmlook = CVAR_INIT ("allowmlook", "Yes", CV_NETVAR|CV_ALLOWLUA, CV_YesNo, NULL);
 consvar_t cv_showhud = CVAR_INIT ("showhud", "Yes", CV_CALL|CV_ALLOWLUA,  CV_YesNo, R_SetViewSize);
 consvar_t cv_translucenthud = CVAR_INIT ("translucenthud", "10", CV_SAVE|APK_CV_SLIDER_SAFE, translucenthud_cons_t, NULL);
+consvar_t cv_moviemodeinfo = CVAR_INIT ("moviemodeinfo", "Yes", CV_CALL|CV_ALLOWLUA|CV_CLIENT,  CV_YesNo, NULL);
 
 consvar_t cv_translucency = CVAR_INIT ("translucency", "On", CV_SAVE, CV_OnOff, NULL);
 consvar_t cv_drawdist = CVAR_INIT ("drawdist", "Infinite", CV_SAVE, drawdist_cons_t, NULL);
@@ -167,6 +171,8 @@ consvar_t cv_fov = CVAR_INIT ("fov", "90", CV_SAVE|CV_FLOAT|CV_CALL, fov_cons_t,
 consvar_t cv_fovadjust = CVAR_INIT ("fovadjust", "On", CV_SAVE|CV_CALL, CV_OnOff, R_SetViewSize);
 consvar_t cv_fovchange = CVAR_INIT ("fovchange", "Off", CV_SAVE, CV_OnOff, NULL);
 consvar_t cv_maxportals = CVAR_INIT ("maxportals", "2", CV_SAVE, maxportals_cons_t, NULL);
+consvar_t cv_pitchroll_rotation = CVAR_INIT ("pitchroll-tation", "On", CV_SAVE|CV_CLIENT, CV_OnOff, NULL);
+consvar_t cv_pitchroll_easing = CVAR_INIT ("pitchroll-easing", "On", CV_SAVE|CV_CLIENT, CV_OnOff, NULL);
 
 consvar_t cv_renderview = CVAR_INIT ("renderview", "On", 0, CV_OnOff, NULL);
 consvar_t cv_renderwalls = CVAR_INIT ("r_renderwalls", "On", 0, CV_OnOff, NULL);
@@ -176,8 +182,11 @@ consvar_t cv_ffloorclip = CVAR_INIT ("r_ffloorclip", "On", 0, CV_OnOff, NULL);
 consvar_t cv_spriteclip = CVAR_INIT ("r_spriteclip", "On", 0, CV_OnOff, NULL);
 
 consvar_t cv_homremoval = CVAR_INIT ("homremoval", "No", CV_SAVE, homremoval_cons_t, NULL);
+consvar_t cv_fullbrite_hack = CVAR_INIT ("fullbrite", "No", CV_NOINIT|CV_CLIENT, CV_OnOff, NULL);
 
 consvar_t cv_renderstats = CVAR_INIT ("renderstats", "Off", 0, CV_OnOff, NULL);
+
+consvar_t cv_flashes = CVAR_INIT ("flashes", "On", CV_SAVE|CV_CLIENT, CV_OnOff, NULL);
 
 void SplitScreen_OnChange(void)
 {
@@ -614,7 +623,7 @@ void R_CheckViewMorph(void)
 	INT32 end, vx, vy, pos, usedpos;
 	INT32 usedx, usedy, halfwidth = vid.width/2, halfheight = vid.height/2;
 
-	angle_t rollangle = R_GetLocalViewRollAngle(&players[displayplayer]);
+	angle_t rollangle = viewroll;
 #ifdef WOUGHMP_WOUGHMP
 	fixed_t fisheye = cv_cam2_turnmultiplier.value; // temporary test value
 #endif
@@ -954,9 +963,9 @@ void R_ExecuteSetViewSize(void)
 	am_recalc = true;
 }
 
-fixed_t R_GetPlayerFov(player_t *player)
+fixed_t R_GetPlayerFov(void)
 {
-	fixed_t fov = cv_fov.value + player->fovadd;
+	fixed_t fov = cv_fov.value + viewfovadd;
 	return max(MINFOV*FRACUNIT, min(fov, MAXFOV*FRACUNIT));
 }
 
@@ -1132,6 +1141,8 @@ void R_SetupFrame(player_t *player)
 		thiscam = &camera;
 
 	newview->sky = false;
+	newview->roll = player->viewrollangle;
+	newview->fovadd = player->fovadd;
 
 	if (player->awayviewtics)
 	{
@@ -1176,31 +1187,58 @@ void R_SetupFrame(player_t *player)
 		}
 	}
 
-	if (quake.time && !ispaused)
+	if (cv_earthquake.value && quake.time && !ispaused)
 	{
 		fixed_t ir = quake.intensity>>1;
-
+        /*
+        ir = Easing_Linear(
+            FRACUNIT - ((FRACUNIT/quake.starttime) * quake.time),
+            ir, 0
+        );
+        */
+       
 		if (quake.epicenter) {
 			// Calculate 3D distance from epicenter, using the camera.
 			fixed_t xydist, dist;
-			if (P_MobjWasRemoved(r_viewmobj)) {
+			if (P_MobjWasRemoved(r_viewmobj))
+            {
 				xydist = R_PointToDist2(thiscam->x, thiscam->y, quake.epicenter->x, quake.epicenter->y);
 				dist = R_PointToDist2(0, thiscam->z, xydist, quake.epicenter->z);
-			} else {
+			}
+            else
+            {
 				xydist = R_PointToDist2(r_viewmobj->x, r_viewmobj->y, quake.epicenter->x, quake.epicenter->y);
 				dist = R_PointToDist2(0, r_viewmobj->z, xydist, quake.epicenter->z);
 			}
+            dist -= 256*FRACUNIT;
+            if (dist < 0) dist = 0;
 
 			// More effect closer to epicenter, outside of radius = no effect
 			if (!quake.radius || dist > quake.radius)
 				ir = 0;
 			else
-				ir = FixedMul(ir, FRACUNIT - FixedDiv(dist, quake.radius));
+				ir = Easing_InQuad(FixedDiv(dist, quake.radius), ir, 0);
 		}
 
-		quake.x = M_RandomRange(-ir,ir);
-		quake.y = M_RandomRange(-ir,ir);
-		quake.z = M_RandomRange(-ir,ir);
+		if (cv_ringracers_quakes.value)
+		{
+			ir = FixedMul(ir << 1, FRACUNIT + rendertimefrac);
+			ir = (3*ir)/4;
+
+			/*
+			fixed_t max_shake = thiscam->height * 3 / 4;
+			if (ir > max_shake)
+				ir = max_shake;
+			*/
+			
+			quake.z = (leveltime & 1) ? ir : -ir;
+		}
+		else
+		{
+			quake.x = M_RandomRange(-ir,ir);
+			quake.y = M_RandomRange(-ir,ir);
+			quake.z = M_RandomRange(-ir,ir);
+		}
 	}
 	else if (!ispaused)
 		quake.x = quake.y = quake.z = 0;
@@ -1258,6 +1296,8 @@ void R_SkyboxFrame(player_t *player)
 
 	// cut-away view stuff
 	newview->sky = true;
+	newview->roll = player->viewrollangle;
+	newview->fovadd = player->fovadd;
 	r_viewmobj = skyboxmo[0];
 #ifdef PARANOIA
 	if (!r_viewmobj)
@@ -1525,7 +1565,11 @@ void R_RenderPlayerView(player_t *player)
 			V_DrawFill(0, 0, BASEVIDWIDTH, BASEVIDHEIGHT, 32+(timeinmap&15));
 	}
 
-	fixed_t fov = R_GetPlayerFov(player);
+	R_SetupFrame(player);
+	framecount++;
+	validcount++;
+
+	fixed_t fov = R_GetPlayerFov();
 
 	if (player == &players[displayplayer] && viewfov[0] != fov)
 	{
@@ -1537,10 +1581,6 @@ void R_RenderPlayerView(player_t *player)
 		viewfov[1] = fov;
 		R_SetFov(fov);
 	}
-
-	R_SetupFrame(player);
-	framecount++;
-	validcount++;
 
 	// Clear buffers.
 	R_ClearPlanes();
@@ -1616,6 +1656,7 @@ void R_RenderPlayerView(player_t *player)
 
 			masks = realloc(masks, (++nummasks)*sizeof(maskcount_t));
 
+			r_inskybox = portal->is_skybox;
 			Mask_Pre(&masks[nummasks - 1]);
 			curdrawsegs = ds_p;
 
@@ -1635,6 +1676,8 @@ void R_RenderPlayerView(player_t *player)
 			Portal_AddPlanePortals(cv_skybox.value && !portal->is_skybox);
 
 			Mask_Post(&masks[nummasks - 1]);
+
+			r_inskybox = false;
 
 			R_ClipSprites(ds_p - (masks[nummasks - 1].drawsegs[1] - masks[nummasks - 1].drawsegs[0]), portal);
 
@@ -1672,6 +1715,7 @@ void R_RegisterEngineStuff(void)
 #endif
 
 	CV_RegisterVar(&cv_homremoval);
+	CV_RegisterVar(&cv_fullbrite_hack);
 	CV_RegisterVar(&cv_translucency);
 	CV_RegisterVar(&cv_drawdist);
 	CV_RegisterVar(&cv_drawdist_nights);
@@ -1679,9 +1723,12 @@ void R_RegisterEngineStuff(void)
 	CV_RegisterVar(&cv_fovadjust);
 	CV_RegisterVar(&cv_fovchange);
 	CV_RegisterVar(&cv_fov);
+	CV_RegisterVar(&cv_pitchroll_rotation);
+	CV_RegisterVar(&cv_pitchroll_easing);
 
 	CV_RegisterVar(&cv_chasecam);
 	CV_RegisterVar(&cv_chasecam2);
+	CV_RegisterVar(&cv_ringracers_quakes);
 
 	CV_RegisterVar(&cv_shadow);
 	CV_RegisterVar(&cv_skybox);
@@ -1725,11 +1772,16 @@ void R_RegisterEngineStuff(void)
 	CV_RegisterVar(&cv_cam_saveheight[1][0]);
 	CV_RegisterVar(&cv_cam_saveheight[1][1]);
 
+	CV_RegisterVar(&cv_earthquake);
+
 	CV_RegisterVar(&cv_showhud);
 	CV_RegisterVar(&cv_translucenthud);
-
+    CV_RegisterVar(&cv_moviemodeinfo);
+    
 	CV_RegisterVar(&cv_maxportals);
 
 	// Frame interpolation/uncapped
 	CV_RegisterVar(&cv_fpscap);
+
+	CV_RegisterVar(&cv_flashes);
 }

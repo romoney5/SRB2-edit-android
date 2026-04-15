@@ -26,6 +26,7 @@
 #include "../doomstat.h"
 #include "../doomdef.h"
 #include "../r_local.h"
+#include "../m_misc.h"
 #include <stdio.h>
 #include <stdlib.h>
 #include <stddef.h>
@@ -389,11 +390,15 @@ void Command_Kick(void)
 
 void Command_connect(void)
 {
+	// By default, clear the saved address that we'd save after succesfully joining just to be sure:
+	joinedIP[0] = '\0';
+
 	if (COM_Argc() < 2 || *COM_Argv(1) == 0)
 	{
 		CONS_Printf(M_GetText(
 			"Connect <serveraddress> (port): connect to a server\n"
 			"Connect ANY: connect to the first lan server found\n"
+			"Connect LAST: connect to the last server in the previously joined list\n"
 			//"Connect SELF: connect to your own server.\n"
 			));
 		return;
@@ -405,7 +410,9 @@ void Command_connect(void)
 		return;
 	}
 
+	boolean wasserver = server;
 	server = false;
+	size_t arg_offset = 0;
 /*
 	if (!stricmp(COM_Argv(1), "self"))
 	{
@@ -417,14 +424,29 @@ void Command_connect(void)
 	else
 */
 	{
+
+		// quickly reconnect to the last joined server
+		if (!stricmp(COM_Argv(1), "last"))
+		{
+			COM_BufAddText(va("connect %s\n", joinedIPlist[0][0]));
+			return;
+		}
+
+		if (netgame && !stricmp(COM_Argv(1), "rejoin"))
+		{
+			attemptingrejoin = true;
+			arg_offset++; //special case for rejoin menu
+		}
+
 		// used in menu to connect to a server in the list
 		if (netgame && !stricmp(COM_Argv(1), "node"))
 		{
 			servernode = (SINT8)atoi(COM_Argv(2));
 		}
-		else if (netgame)
+		else if (netgame && !arg_offset)
 		{
 			CONS_Printf(M_GetText("You cannot connect while in a game. End this game first.\n"));
+			server = wasserver;
 			return;
 		}
 		else if (I_NetOpenSocket)
@@ -437,10 +459,15 @@ void Command_connect(void)
 				servernode = BROADCASTADDR;
 			else if (I_NetMakeNodewPort)
 			{
-				if (COM_Argc() >= 3) // address AND port
-					servernode = I_NetMakeNodewPort(COM_Argv(1), COM_Argv(2));
+				if (COM_Argc() >= 3 + arg_offset) // address AND port
+					servernode = I_NetMakeNodewPort(COM_Argv(1 + arg_offset), COM_Argv(2 + arg_offset));
 				else // address only, or address:port
-					servernode = I_NetMakeNode(COM_Argv(1));
+					servernode = I_NetMakeNode(COM_Argv(1 + arg_offset));
+				
+				// Last IPs joined:
+				// Keep the address we typed in memory so that we can save it if we *succesfully* join the server
+				if (arg_offset == 0)
+					strlcpy(joinedIP, COM_Argv(1), MAX_LOGIP);
 			}
 			else
 			{
@@ -452,6 +479,9 @@ void Command_connect(void)
 		else
 			CONS_Alert(CONS_ERROR, M_GetText("There is no network driver\n"));
 	}
+
+	//get rid of the titlescreen menus when doing this
+	menuactive = false;
 
 	splitscreen = false;
 	SplitScreen_OnChange();

@@ -32,6 +32,11 @@
 #include "m_misc.h" // moviemode
 #include "m_anigif.h" // cv_gif_downscale
 #include "p_setup.h" // NiGHTS grading
+#include "d_main.h" // rendergametic
+#ifdef HAVE_ANIGIF
+	#include "m_anigif.h"
+#endif
+#include "r_main.h" // cv_moviemodeinfo
 
 //random index
 #include "m_random.h"
@@ -182,6 +187,7 @@ hudinfo_t hudinfo[NUMHUDITEMS] =
 };
 
 static huddrawlist_h luahuddrawlist_game[2];
+static huddrawlist_h luahuddrawlist_uncappedgame[2];
 static huddrawlist_h luahuddrawlist_titlecard;
 
 // NiGHTS link colors; 3 sets with increasingly fancy colors (1 to 299, 300 to 599, 600 and above)
@@ -462,6 +468,8 @@ void ST_Init(void)
 
 	luahuddrawlist_game[0] = LUA_HUD_CreateDrawList();
 	luahuddrawlist_game[1] = LUA_HUD_CreateDrawList();
+	luahuddrawlist_uncappedgame[0] = LUA_HUD_CreateDrawList();
+	luahuddrawlist_uncappedgame[1] = LUA_HUD_CreateDrawList();
 	luahuddrawlist_titlecard = LUA_HUD_CreateDrawList();
 }
 
@@ -709,7 +717,7 @@ static void ST_drawRaceNum(INT32 time)
 	if (bounce < 3)
 	{
 		height -= (2 - bounce);
-		if (!(P_AutoPause() || paused) && !bounce)
+		if (!(P_AutoPause() || paused) && !bounce &&  renderisnewtic)
 				S_StartSound(0, ((racenum == racego) ? sfx_s3kad : sfx_s3ka7));
 	}
 	V_DrawScaledPatch(((BASEVIDWIDTH - racenum->width)/2), height, V_PERPLAYER, racenum);
@@ -1194,7 +1202,8 @@ static void ST_drawInput(void)
 		V_DrawFill(x+ 7, y+10-offs,  2,  1, col);
 	}
 
-#define drawbutt(xoffs, yoffs, butt, symb)\
+// i have mangled this define
+#define drawbutt(xoffs, yoffs, butt, symb, wid, hei, thin, strxoff, stryoff, strmode, char)\
 	if (stplyr->cmd.buttons & butt)\
 	{\
 		offs = 0;\
@@ -1203,14 +1212,33 @@ static void ST_drawInput(void)
 	else\
 	{\
 		offs = 1;\
-		col = f|16;\
-		V_DrawFill(x+16+(xoffs), y+9+(yoffs), 10, 1, f|29);\
+		col = hudinfo[HUD_INPUT].f|16;\
+		V_DrawFill(x+16+(xoffs), y+(hei - 1)+(yoffs), wid, 1, hudinfo[HUD_INPUT].f|29);\
 	}\
-	V_DrawFill(x+16+(xoffs), y+(yoffs)-offs, 10, 10, col);\
-	V_DrawCharacter(x+16+1+(xoffs), y+1+(yoffs)-offs, f|symb, false)
+	V_DrawFill(x+16+(xoffs), y+(yoffs)-offs, wid, hei, col);\
+	if (strmode) {\
+		if (thin)\
+			V_DrawCenteredThinString(x+16+1+(xoffs) + (wid >> 1) + strxoff, y+1+(yoffs)-offs+stryoff, hudinfo[HUD_INPUT].f, char);\
+		else\
+			V_DrawCenteredString(x+16+1+(xoffs) + (wid >> 1) + strxoff, y+1+(yoffs)-offs+stryoff, hudinfo[HUD_INPUT].f, char);\
+	} else {\
+		if (thin)\
+			V_DrawFontCharacter(x+16+1+(xoffs) + strxoff, y+1+(yoffs)-offs+stryoff, hudinfo[HUD_INPUT].f|symb, false, FRACUNIT,NULL, tny_font);\
+		else\
+			V_DrawCharacter(x+16+1+(xoffs) + strxoff, y+1+(yoffs)-offs+stryoff, hudinfo[HUD_INPUT].f|symb, false);\
+	}\
 
-	drawbutt( 4,-3, BT_JUMP, 'J');
-	drawbutt(15,-3, BT_SPIN, 'S');
+	drawbutt( 4,-3, BT_JUMP, 'J', 10,10, false, 0, 0, false, NULL)
+	drawbutt(15,-3, BT_SPIN, 'S', 10,10, false, 0, 0, false, NULL)
+
+	drawbutt(26,    -3, 0,          'C', 7,10, true, 0, 1, false, NULL)
+	drawbutt(26 + 7,-3, BT_CUSTOM1, '1', 7,10, true, 0, 1, false, NULL)
+	drawbutt(33 + 7,-3, BT_CUSTOM2, '2', 7,10, true, 0, 1, false, NULL)
+	drawbutt(40 + 7,-3, BT_CUSTOM3, '3', 7,10, true, 0, 1, false, NULL)
+
+	static const char *tosschar = "TOSS";
+	drawbutt(26,     9, BT_TOSSFLAG, 'T', 20, 9, true, -1, 0, true, tosschar)
+	drawbutt(40 + 7, 9, BT_ATTACK,   'F',  7, 9, true, 0, 0, false, NULL)
 
 	V_DrawFill(x+16+4, y+8, 21, 10, f|20); // sundial backing
 	if (stplyr->mo)
@@ -1304,6 +1332,7 @@ static INT32 lt_zigzag = 0;
 
 tic_t lt_ticker = 0, lt_lasttic = 0;
 tic_t lt_exitticker = 0, lt_endtime = 0;
+fixed_t lt_timefrac = FRACUNIT;
 
 //
 // Load the graphics for the title card.
@@ -1347,10 +1376,12 @@ void ST_startTitleCard(void)
 	// initialize HUD variables
 	lt_active = true;
 	lt_ticker = lt_exitticker = lt_lasttic = 0;
+	lt_timefrac = FRACUNIT;
 	lt_endtime = 2*TICRATE + (10*NEWTICRATERATIO);
 	lt_scroll = BASEVIDWIDTH * FRACUNIT;
 	lt_zigzag = -((lt_patches[1])->width * FRACUNIT);
 	lt_mom = 0;
+	LUA_HUD_ClearDrawList(luahuddrawlist_titlecard);
 }
 
 //
@@ -1485,11 +1516,19 @@ void ST_drawTitleCard(void)
 	lt_lasttic = lt_ticker;
 
 luahook:
-	//if (renderisnewtic)
+	lt_timefrac += renderdeltatics;
+	// while (lt_timefrac >= FRACUNIT)
 	{
 		LUA_HUD_ClearDrawList(luahuddrawlist_titlecard);
 		LUA_HUDHOOK(titlecard, luahuddrawlist_titlecard);
+		lt_timefrac -= FRACUNIT;
 	}
+	/*
+	V_DrawThinString(0,BASEVIDHEIGHT-10, V_SNAPTOLEFT|V_SNAPTOBOTTOM, va("rgt: %d",rendergametic));
+	V_DrawThinString(0,BASEVIDHEIGHT-20, V_SNAPTOLEFT|V_SNAPTOBOTTOM, va("lt_ti: %d",lt_ticker));
+	V_DrawThinString(0,BASEVIDHEIGHT-30, V_SNAPTOLEFT|V_SNAPTOBOTTOM, va("lt_lt: %d",lt_lasttic));
+	V_DrawThinString(0,BASEVIDHEIGHT-40, V_SNAPTOLEFT|V_SNAPTOBOTTOM, va("lt_tf: %.2f", FIXED_TO_FLOAT(lt_timefrac)));
+	*/
 	LUA_HUD_DrawList(luahuddrawlist_titlecard);
 }
 
@@ -2884,6 +2923,11 @@ static void ST_overlayDrawer(void)
 			LUA_HUDHOOK(game, luahuddrawlist_game[hooklistindex]);
 		}
 		LUA_HUD_DrawList(luahuddrawlist_game[hooklistindex]);
+
+		// "Uncapped" hud hooks, similar to how the old SRB2 Uncapped build always ran hud during interp 
+		LUA_HUD_ClearDrawList(luahuddrawlist_uncappedgame[hooklistindex]);
+		LUA_HUDHOOK(uncappedgame, luahuddrawlist_uncappedgame[hooklistindex]);
+		LUA_HUD_DrawList(luahuddrawlist_uncappedgame[hooklistindex]);
 	}
 
 	// draw level title Tails
@@ -2954,7 +2998,7 @@ void ST_Drawer(void)
 				break;
 		}
 
-		V_DrawCenteredString(BASEVIDWIDTH/2, BASEVIDHEIGHT/2 + 15, V_HUDTRANSHALF|c, player_names[seenplayer-players]);
+		V_DrawCenteredThinString(BASEVIDWIDTH/2, BASEVIDHEIGHT/2 + 15, V_HUDTRANSHALF|V_ALLOWLOWERCASE|c, player_names[seenplayer-players]);
 	}
 
 	// Doom's status bar only updated if necessary.
@@ -3019,4 +3063,51 @@ void ST_Drawer(void)
 			ST_overlayDrawer();
 		}
 	}
+
+}
+
+void ST_ReallyCoolAndUsefulGIFDrawer(void)
+{
+	if (!moviemode)
+		return;
+    
+    /*
+    if (moviemode != MM_GIF)
+        return;
+    */
+
+	if (!cv_moviemodeinfo.value)
+		return;
+
+	//the number of frames we wrote should be equivilant to the number of tics
+	//we recorded
+	INT32 gif_frames = M_RecordedFrames();
+	boolean gif_paused = GIF_RecordingPaused();
+
+    const float kMb = 1024.f * 1024.f;
+	unsigned long int orig_gif_size = M_SavedSize();
+	float gif_size = (float)orig_gif_size;
+	gif_size /= kMb;
+
+	// muh ternary
+	INT32 cmap = gif_paused ? V_YELLOWMAP : (((2*gif_frames)/TICRATE) & 1) ? V_REDMAP : 0;
+	INT32 mheight = BASEVIDHEIGHT - 8;
+	V_DrawThinString(0, mheight,
+		cmap|V_USERHUDTRANS|V_SNAPTOLEFT|V_SNAPTOBOTTOM,
+        gif_paused ? "II" : (moviemode == MM_APNG ? "APNG" : "GIF")
+	);
+
+	boolean withincap = (cv_gif_maxsize.value != 0 ? (orig_gif_size >= (unsigned)(max(cv_gif_maxsize.value - 2, 0) * kMb)) : false);
+
+	V_DrawThinString((gif_paused ? 12 : (moviemode == MM_APNG ? 22 : 17)), mheight,
+		V_ALLOWLOWERCASE|V_USERHUDTRANS|V_SNAPTOLEFT|V_SNAPTOBOTTOM,
+		va(
+			//shitty ik lol
+			(withincap ? "\x86(%d.%02ds,\x82 %.2f mb\x86)" : "\x86(%d.%02ds, %.2f mb)"),
+			
+			G_TicsToSeconds(gif_frames),
+			G_TicsToCentiseconds(gif_frames),
+			gif_size
+		)
+	);
 }

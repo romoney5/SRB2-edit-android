@@ -116,6 +116,9 @@ extern consvar_t cv_specialrings, cv_powerstones, cv_matchboxes, cv_competitionb
 extern consvar_t cv_maxping;
 extern consvar_t cv_pingtimeout;
 extern consvar_t cv_showping;
+extern consvar_t cv_pingmeasurement;
+extern consvar_t cv_showcsays;
+extern consvar_t cv_cvarinformation;
 
 extern consvar_t cv_skipmapcheck;
 
@@ -131,6 +134,9 @@ extern char timedemo_csv_id[256];
 extern boolean timedemo_quit;
 
 extern consvar_t cv_freedemocamera;
+
+extern consvar_t cv_returnfromconnect;
+extern consvar_t cv_showserverinfo;
 
 typedef enum
 {
