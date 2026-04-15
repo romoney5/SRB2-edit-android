@@ -8908,7 +8908,8 @@ static void M_DrawAddons(void)
 
 // 29 pixels of padding on both sides (58)
 // #define boxwidth (MAXSTRINGLENGTH*8+6)
-#define boxwidth ((vid.width / vid.dup) - 58)
+//#define boxwidth ((vid.width / vid.dup) - 58)
+#define boxwidth (addonboxwidth) // romoney5: the navigation buttons cover it anyway
 	x -= (boxwidth - (MAXSTRINGLENGTH*8+6))/2;
 
 	m = (BASEVIDHEIGHT - currentMenu->y + 2) - (y - 1);
@@ -8921,11 +8922,11 @@ static void M_DrawAddons(void)
 
 	// draw the file path and the top white + black lines of the box
 	V_DrawString(x-21, (y - 16) + (lsheadingheight - 12), highlightflags|V_ALLOWLOWERCASE, M_AddonsHeaderPath());
-	V_DrawFill(x-21, (y - 16) + (lsheadingheight - 3), addonboxwidth, 1, hilicol);
-	V_DrawFill(x-21, (y - 16) + (lsheadingheight - 2), addonboxwidth, 1, 30);
+	V_DrawFill(x-21, (y - 16) + (lsheadingheight - 3), boxwidth, 1, hilicol);
+	V_DrawFill(x-21, (y - 16) + (lsheadingheight - 2), boxwidth, 1, 30);
 
 	// addons menu back color
-	V_DrawFill(x-21, y - 1, addonboxwidth, m, locally ? 157 : 159);
+	V_DrawFill(x-21, y - 1, boxwidth, m, locally ? 157 : 159);
 
 	M_AddonsGetItems(&t, &i, &b, &m, ontouchscreen);
 
