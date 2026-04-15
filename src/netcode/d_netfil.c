@@ -494,7 +494,14 @@ INT32 CL_CheckFiles(void)
 		CONS_Debug(DBG_NETPLAY, "game is modified; only doing basic checks\n");
 		for (i = 0, j = mainwads; i < fileneedednum || j < numwadfiles;)
 		{
-			boolean important = (wadfiles[j]->important);
+            boolean important;
+
+            // If this test is true, we've reached the end of one file list
+            // and the other still has a file that's important
+            if (i >= fileneedednum || j >= numwadfiles)
+                return 2;
+
+			important = (wadfiles[j]->important);
 
 #ifdef USE_ANDROID_PK3
 			nameonly(strcpy(wadfilename, wadfiles[j]->filename));
@@ -502,20 +509,15 @@ INT32 CL_CheckFiles(void)
 				important = false;
 #endif
 
-			if (j < numwadfiles && !important)
+			if (!important)
 			{
 				// Unimportant on our side.
 				++j;
 				continue;
 			}
 
-			// If this test is true, we've reached the end of one file list
-			// and the other still has a file that's important
-			if (i >= fileneedednum || j >= numwadfiles)
-				return 2;
-
 			// For the sake of speed, only bother with a md5 check
-			if (memcmp(wadfiles[j]->md5sum, fileneeded[i].md5sum, 16))
+			if (memcmp(wadfiles[j]->md5sum, fileneeded[i].md5sum, 16) != 0)
 				return 2;
 
 			// It's accounted for! let's keep going.
