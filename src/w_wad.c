@@ -2695,7 +2695,7 @@ size_t W_ReadLumpHeaderPwad(UINT16 wad, UINT16 lump, void *dest, size_t size, si
 	case CM_NOCOMPRESSION:		// If it's uncompressed, we directly write the data into our destination, and return the bytes read.
 		bytesread = File_Read(dest, 1, size, handle);
 		if (wadfiles[wad]->type == RET_FOLDER)
-			fclose(handle);
+            File_Close(handle);
 		return bytesread;
 	case CM_LZF:		// Is it LZF compressed? Used by ZWADs.
 		{
