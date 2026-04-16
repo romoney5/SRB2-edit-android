@@ -1048,6 +1048,7 @@ void V_DrawCroppedPatch(fixed_t x, fixed_t y, fixed_t pscale, fixed_t vscale, IN
 		}
 	}
 
+	// TODO romoney5
 	if (pscale != FRACUNIT) // scale width properly
 	{
 		pwidth = patch->width<<FRACBITS;
