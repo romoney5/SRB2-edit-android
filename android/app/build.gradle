@@ -10,7 +10,7 @@ android {
     compileSdkVersion 36
     defaultConfig {
         if (buildAsApplication) {
-            applicationId "org.stjr.srb2"
+            applicationId "com.romoney5.srb2"//"org.stjr.srb2"
         }
 
         minSdkVersion 21
@@ -20,7 +20,7 @@ android {
         externalNativeBuild {
             ndkBuild {
 //                arguments "APP_PLATFORM=android-16"
-                abiFilters 'arm64-v8a', 'armeabi-v7a', 'x86', 'x86_64'
+                abiFilters 'arm64-v8a', 'armeabi-v7a'//, 'x86', 'x86_64'
             }
         }
         flavorDimensions "assets"
@@ -73,6 +73,7 @@ android {
                     arguments "BUILD_TYPE=release"
                 }
             }
+            signingConfig signingConfigs.debug
         }
         debug {
             externalNativeBuild {
