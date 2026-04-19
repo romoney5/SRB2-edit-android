@@ -1581,7 +1581,7 @@ void TS_PositionNavigation(void)
 	back->shadow = false;
 	back->dontscaletext = (btnsize == basebtnsize);
 	back->defined = true;
-	back->patch = NULL;
+	back->patch = "NAV_BACK";
 
 	if (!status->canreturn)
 		back->defined = false;
@@ -1600,7 +1600,7 @@ void TS_PositionNavigation(void)
 		fixed_t test = 0;
 
 		back->patch = "NAV_BACK";
-		back->shadow = true;
+		back->shadow = false;//true;
 		back->w = back->h = btnsize;
 
 		if (status->returncorner & TSNAV_CORNER_RIGHT)
@@ -1640,7 +1640,7 @@ void TS_PositionNavigation(void)
 	else
 	{
 		confirm->patch = "NAV_CONFIRM";
-		confirm->shadow = true;
+		confirm->shadow = false;//true;
 		confirm->w = confirm->h = btnsize;
 		confirm->x = (((vid.width / vid.dup) * FRACUNIT) - confirm->w) - hcorner;
 		confirm->y = vcorner;
@@ -1765,7 +1765,7 @@ void TS_DefineButtons(void)
 		else
 			status.altliveshud = APK_ST_AltLivesHUDEnabled() && (!(status.nights || status.specialstage)) && (gamestate == GS_LEVEL);
 
-		if (memcmp(&status, &touchcontrolstatus, size))
+		if (memcmp(&status, &touchcontrolstatus, size) != 0)
 		{
 			M_Memcpy(&touchcontrolstatus, &status, size);
 
@@ -1784,7 +1784,7 @@ void TS_DefineButtons(void)
 		status.preset = touch_preset;
 		status.promptblockcontrols = android_data.prompt_blockcontrols;
 
-		if (memcmp(&status, &touchcontrolstatus, size))
+		if (memcmp(&status, &touchcontrolstatus, size) != 0)
 		{
 			M_Memcpy(&touchcontrolstatus, &status, size);
 			TS_PresetChanged();
@@ -1820,7 +1820,7 @@ void TS_DefineNavigationButtons(void)
 	else
 		navstatus.canopenconsole = M_TSNav_CanShowConsole();
 
-	if (memcmp(&navstatus, &touchnavigationstatus, size))
+	if (memcmp(&navstatus, &touchnavigationstatus, size) != 0)
 	{
 		M_Memcpy(&touchnavigationstatus, &navstatus, size);
 		TS_PositionNavigation();

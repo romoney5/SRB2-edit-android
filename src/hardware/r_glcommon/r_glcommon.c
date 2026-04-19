@@ -12,6 +12,7 @@
 /// \brief Common OpenGL functions shared by OpenGL backends
 
 #include "r_glcommon.h"
+#include "r_vbo.h"
 
 #include "../../doomdata.h"
 #include "../../doomtype.h"

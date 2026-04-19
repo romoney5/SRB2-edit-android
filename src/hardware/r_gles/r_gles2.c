@@ -16,7 +16,7 @@
 #include <math.h>
 
 #include "r_gles.h"
-#include "../r_opengl/r_vbo.h"
+#include "../r_glcommon/r_vbo.h"
 #include "../../r_local.h" // For rendertimefrac, used for the leveltime shader uniform
 
 #include "../shaders/gl_shaders.h"

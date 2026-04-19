@@ -5740,7 +5740,7 @@ void HWR_RenderPlayerView(INT32 viewnumber, player_t *player)
 		return;
 	}
 
-	HWR_SetupView(player, viewnumber, fpov, false);
+	HWR_SetupView(player, viewnumber, false);
 
 	framecount++; // timedemo
 

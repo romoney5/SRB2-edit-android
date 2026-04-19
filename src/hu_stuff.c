@@ -59,7 +59,6 @@
 #include "ts_main.h"
 #endif
 #include "android/apk_main.h"
-#include "xtra/xthu_stuff.h"
 
 // coords are scaled
 #define HU_INPUTX 0

@@ -31,6 +31,7 @@
 #include "z_zone.h"
 
 #include "i_joy.h" // JOYAXISRANGE
+#include "r_main.h"
 
 #ifdef TOUCHINPUTS
 
@@ -536,7 +537,7 @@ static void DrawNavigationButton(INT32 nav)
 
 		if (control->tics)
 		{
-			float time = (float)(control->tics) / TS_NAVTICS;
+			float time = ((float)(control->tics) + FixedToFloat(rendertimefrac)) / TS_NAVTICS;
 
 			if (control->down)
 				eased = 1.0f - powf(1.0f - time, 4);
@@ -647,6 +648,9 @@ static void DrawNavigationButton(INT32 nav)
 	{
 		patch_t *font;
 
+        if (!control->name)
+            return;
+
 		char symb = control->name[0];
 		if (!symb)
 			return;
@@ -676,6 +680,7 @@ static void DrawNavigationButton(INT32 nav)
 
 void TS_DrawNavigation(void)
 {
+    INT32 i;
 	if (!TS_Ready())
 		return;
 
@@ -685,10 +690,10 @@ void TS_DrawNavigation(void)
 	if (takescreenshot && !cv_touchscreenshots.value)
 		return;
 
-	DrawNavigationButton(TOUCHNAV_BACK);
-	DrawNavigationButton(TOUCHNAV_CONFIRM);
-	DrawNavigationButton(TOUCHNAV_CONSOLE);
-	DrawNavigationButton(TOUCHNAV_DELETE);
+    for (i = 0; i < NUMTOUCHNAV; i++)
+    {
+        DrawNavigationButton(i);
+    }
 }
 
 #undef drawfill
