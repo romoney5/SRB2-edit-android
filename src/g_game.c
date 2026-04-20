@@ -1079,7 +1079,7 @@ static void G_HandleVectorDeadZone(joystickvector2_t *joystickvector, fixed_t de
 	INT32 normalisedXAxis;
 	INT32 normalisedYAxis;
 	INT32 normalisedMagnitude;
-	double dMagnitude = sqrt((double)magnitude);
+	double dMagnitude = (double)magnitude;//sqrt((double)magnitude);
 	magnitude = (INT32)dMagnitude;
 
 	// Get the normalised xy values from the magnitude
@@ -1090,8 +1090,8 @@ static void G_HandleVectorDeadZone(joystickvector2_t *joystickvector, fixed_t de
 	normalisedMagnitude = G_BasicDeadZoneCalculation(magnitude, deadZone);
 
 	// Apply the deadzone to the xy axes
-	joystickvector->xaxis = (normalisedXAxis * normalisedMagnitude) / JOYAXISRANGE;
-	joystickvector->yaxis = (normalisedYAxis * normalisedMagnitude) / JOYAXISRANGE;
+//	joystickvector->xaxis = (normalisedXAxis * normalisedMagnitude) / JOYAXISRANGE;
+//	joystickvector->yaxis = (normalisedYAxis * normalisedMagnitude) / JOYAXISRANGE;
 
 	// Cap the values so they don't go above the correct maximum
 	joystickvector->xaxis = min(joystickvector->xaxis, JOYAXISRANGE);

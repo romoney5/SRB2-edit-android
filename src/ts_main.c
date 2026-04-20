@@ -190,6 +190,8 @@ consvar_t cv_touchjoyvertsens = CVAR_INIT ("touch_joyvertsens", "2.0", TOUCHJOYC
 static CV_PossibleValue_t zerotoone_cons_t[] = {{0, "MIN"}, {FRACUNIT, "MAX"}, {0, NULL}};
 consvar_t cv_touchjoydeadzone = CVAR_INIT ("touch_joydeadzone", "0.125", TOUCHJOYCVARFLAGS, zerotoone_cons_t, NULL);
 
+consvar_t cv_touchjoydpad = CVAR_INIT ("touch_joydpad", "Off", CV_SAVE, CV_OnOff, NULL);
+
 boolean TS_IsCustomizingControls(void)
 {
 	return M_IsCustomizingTouchControls(); // How redundant
@@ -217,6 +219,8 @@ void TS_RegisterVariables(void)
 	CV_RegisterVar(&cv_touchjoyvertsens);
 	CV_RegisterVar(&cv_touchjoyhorzsens);
 	CV_RegisterVar(&cv_touchjoydeadzone);
+
+    CV_RegisterVar(&cv_touchjoydpad);
 
 	// Main options
 	CV_RegisterVar(&cv_touchnavmethod);
@@ -554,6 +558,23 @@ void TS_HandleFingerEvent(event_t *ev)
 
 						touchxmove = (fx * xsens) / (FixedToFloat(touch_joystick_w) * (float)vid.dup);
 						touchymove = (fy * ysens) / (FixedToFloat(touch_joystick_h) * (float)vid.dup);
+
+                        // romoney5: dpad-esque controls
+#define sign(x) (x > 0 ? 1 : -1)
+                        if (cv_touchjoydpad.value)
+                        {
+                            if (fabsf(touchxmove) > .5)
+                                touchxmove = sign(touchxmove) * 1.0f;
+                            else
+                                touchxmove = 0.0f;
+
+                            if (fabsf(touchymove) > .5)
+                                touchymove = sign(touchymove) * 1.0f;
+                            else
+                                touchymove = 0.0f;
+                        }
+#undef sign//(x)
+
 						touchpressure = finger->pressure;
 					}
 					// Mouse

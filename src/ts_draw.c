@@ -260,13 +260,15 @@ static void DrawJoystick(fixed_t dpadx, fixed_t dpady, fixed_t dpadw, fixed_t dp
 	fixed_t h = FixedMul(dpadh, dupy);
 
 	float xmove = 0.0f, ymove = 0.0f;
+    float movedist = 0.0f;
+    const float circledist = 1.0f;
 	fixed_t stickx, sticky;
 	joystickvector2_t *joy = &android_touchmovevector;
 
 	fixed_t basescalex = FixedDiv(dpadw, cursor->width*FRACUNIT);
 	fixed_t basescaley = FixedDiv(dpadh, cursor->height*FRACUNIT);
-	fixed_t xscale = FixedMul(pressure, (basescalex / 2));
-	fixed_t yscale = FixedMul(pressure, (basescaley / 2));
+	fixed_t xscale = FixedMul(pressure, (basescalex * 2 / 3));
+	fixed_t yscale = FixedMul(pressure, (basescaley * 2 / 3));
 	fixed_t xextend = TOUCHJOYEXTENDX;
 	fixed_t yextend = TOUCHJOYEXTENDY;
 
@@ -290,6 +292,15 @@ static void DrawJoystick(fixed_t dpadx, fixed_t dpady, fixed_t dpadw, fixed_t dp
 		xmove = ((float)joy->xaxis / JOYAXISRANGE);
 	if (joy->yaxis)
 		ymove = ((float)joy->yaxis / JOYAXISRANGE);
+
+    // romoney5: normalize the coordinates into a circle
+    movedist = powf(powf(xmove, 2.0f) + powf(ymove, 2.0f), 0.5f);
+
+    if (movedist > circledist)
+    {
+        xmove *= circledist / movedist;
+        ymove *= circledist / movedist;
+    }
 
 	stickx = max(-xextend, min(FixedMul(FloatToFixed(xmove), xextend), xextend));
 	sticky = max(-yextend, min(FixedMul(FloatToFixed(ymove), yextend), yextend));

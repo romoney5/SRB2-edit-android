@@ -102,6 +102,7 @@ android {
     lint {
         abortOnError false
     }
+    ndkVersion '28.0.12433566 rc1'
     preBuild.dependsOn generateCompTime
 
     if (!project.hasProperty('EXCLUDE_NATIVE_LIBS')) {
