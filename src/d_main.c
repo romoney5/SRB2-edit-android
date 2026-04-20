@@ -347,21 +347,21 @@ static void D_Display(void)
 	// 4. The frame is ready to be drawn!
 
 	// Check for change of renderer or screen size (video mode)
-	if ((setrenderneeded || setmodeneeded) && !wipe)
+	if (vid.change.set && !wipe)
 		SCR_SetMode(); // change video mode
 
 	// Recalc the screen
 	if (vid.recalc)
 		SCR_Recalc(); // NOTE! setsizeneeded is set by SCR_Recalc()
 
-#ifdef HWRENDER
-	// Display the last renderer switching error, if there was any
-	if (android_data.renderer_switcherror == render_opengl)
-		VID_DisplayGLError();
-
-	// Clear the last renderer switching error
-	android_data.renderer_switcherror = 0;
-#endif
+//#ifdef HWRENDER
+//	// Display the last renderer switching error, if there was any
+//	if (android_data.renderer_switcherror == render_opengl)
+//		VID_DisplayGLError();
+//
+//	// Clear the last renderer switching error
+//	android_data.renderer_switcherror = 0;
+//#endif
 
 	// View morph
 	if (rendermode == render_soft && !splitscreen)
@@ -546,18 +546,20 @@ static void D_Display(void)
 				// render the second screen
 				if (splitscreen && players[secondarydisplayplayer].mo)
 				{
-					viewwindowy = vid.height / 2;
-
-#ifdef HWRENDER
-					if (rendermode == render_opengl)
+	#ifdef HWRENDER
+					if (rendermode != render_soft)
 						HWR_RenderPlayerView(1, &players[secondarydisplayplayer]);
 					else
 #endif
 					if (rendermode != render_none)
 					{
+						viewwindowy = vid.height / 2;
+
 						topleft = screens[0] + viewwindowy*vid.width + viewwindowx;
 
 						R_RenderPlayerView(&players[secondarydisplayplayer]);
+
+						viewwindowy = 0;
 					}
 
 					viewwindowy = 0;
@@ -1611,8 +1613,6 @@ void D_SRB2Main(void)
 	TS_InitLayouts();
 	TS_LoadUserLayouts(); // will call TS_LoadLayouts
 #endif
-
-	VID_PrepareModeList(); // Regenerate Modelist according to cv_fullscreen
 
 	// set user default mode or mode set at cmdline
 	SCR_CheckDefaultMode();

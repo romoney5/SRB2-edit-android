@@ -19,27 +19,7 @@ void I_SetPalette(RGBA_t *palette)
 	(void)palette;
 }
 
-INT32 VID_NumModes(void)
-{
-	return 0;
-}
-
-INT32 VID_GetModeForSize(INT32 w, INT32 h)
-{
-	(void)w;
-	(void)h;
-	return 0;
-}
-
-void VID_PrepareModeList(void){}
-
-INT32 VID_SetMode(INT32 modenum)
-{
-	(void)modenum;
-	return 0;
-}
-
-INT32 VID_CheckRenderer(void)
+boolean VID_CheckRenderer(void)
 {
 	return 0;
 }
@@ -49,12 +29,6 @@ void VID_DisplayGLError(void) {}
 void VID_CheckGLLoaded(rendermode_t oldrender)
 {
 	(void)oldrender;
-}
-
-const char *VID_GetModeName(INT32 modenum)
-{
-	(void)modenum;
-	return NULL;
 }
 
 UINT32 I_GetRefreshRate(void) { return 35; }

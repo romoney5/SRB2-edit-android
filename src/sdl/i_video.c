@@ -91,7 +91,6 @@
 #include "../hardware/hw_main.h"
 #include "../hardware/hw_drv.h"
 #include "../hardware/r_glcommon/r_glcommon.h"
-// For dynamic referencing of HW rendering functions
 #include "hwsym_sdl.h"
 #if defined(HAVE_GLES) || defined(HAVE_GLES2)
 #include "ogl_es_sdl.h"
@@ -136,9 +135,6 @@
 	#endif
 #endif
 
-// maximum number of windowed modes (see windowedModes[][])
-#define MAXWINMODES (21)
-
 rendermode_t rendermode = render_soft;
 rendermode_t chosenrendermode = render_none; // set by command line arguments
 
@@ -159,8 +155,9 @@ static void Impl_SetColorBufferDepth(INT32 red, INT32 green, INT32 blue, INT32 a
 
 UINT8 graphics_started = 0; // Is used in console.c and screen.c
 
-// To disable fullscreen at startup; is set in VID_PrepareModeList
+// To disable fullscreen at startup
 boolean allow_fullscreen = false;
+
 static SDL_bool disable_fullscreen = SDL_FALSE;
 
 #if defined(__ANDROID__)
@@ -180,7 +177,6 @@ static      INT32        mousemovex = 0, mousemovey = 0;
 // SDL vars
 static      SDL_Surface *vidSurface = NULL;
 static      SDL_Surface *bufSurface = NULL;
-static      SDL_Surface *icoSurface = NULL;
 static      SDL_Color    localPalette[256];
 static       SDL_bool    mousegrabok = SDL_TRUE;
 static       SDL_bool    wrapmouseok = SDL_FALSE;
@@ -208,7 +204,9 @@ SDL_Renderer *renderer;
 static SDL_Texture  *texture;
 static SDL_bool      havefocus = SDL_TRUE;
 
-static SDL_bool video_init = SDL_FALSE;
+static UINT32 refresh_rate;
+
+static SDL_bool video_init = false;
 
 static SDL_bool Impl_CreateWindow(SDL_bool fullscreen);
 
@@ -217,38 +215,18 @@ static void Impl_VideoSetupBuffer(void);
 
 static void Impl_SetupSoftwareBuffer(void);
 
-static void Impl_BlitSurfaceRegion(void);
+static void Impl_InitOpenGL(void);
 
+static void Impl_SetDefaultWindowSizes(void);
+
+#if defined(HAVE_IMAGE)
+#define USE_WINDOW_ICON
+#endif
+
+#ifdef USE_WINDOW_ICON
 static void Impl_SetWindowIcon(void);
-
-// windowed video modes from which to choose from.
-static INT32 windowedModes[MAXWINMODES][2] =
-{
-	{1920,1200}, // 1.60,6.00
-	{1920,1080}, // 1.66
-	{1680,1050}, // 1.60,5.25
-	{1600,1200}, // 1.33
-	{1600,1000}, // 1.60,5.00
-	{1600, 900}, // 1.66
-	{1536, 864}, // 1.66,4.80
-	{1366, 768}, // 1.66
-	{1440, 900}, // 1.60,4.50
-	{1280,1024}, // 1.33?
-	{1280, 960}, // 1.33,4.00
-	{1280, 800}, // 1.60,4.00
-	{1280, 720}, // 1.66
-	{1152, 864}, // 1.33,3.60
-	{1024, 768}, // 1.33,3.20
-	{ 960, 600}, // 1.60,3.00
-	{ 800, 600}, // 1.33,2.50
-	{ 640, 480}, // 1.33,2.00
-	{ 640, 400}, // 1.60,2.00
-	{ 320, 240}, // 1.33,1.00
-	{ 320, 200}, // 1.60,1.00
-};
-
-static char vidModeName[MAXWINMODES][32];
-static const char *fallback_resolution_name = "Fallback";
+static SDL_Surface *icoSurface = NULL;
+#endif
 
 #define VIDEO_INIT_ERROR(str) { \
 	if (!graphics_started) \
@@ -282,35 +260,35 @@ static SDL_bool Impl_HasContext(void)
 
 static SDL_bool Impl_RenderContextCreate(void)
 {
-	int flags = 0; // Use this to set SDL_RENDERER_* flags now
-
-	if (usesdl2soft)
-		flags |= SDL_RENDERER_SOFTWARE;
-	else if (cv_vidwait.value)
+	if (rendermode != render_opengl)
 	{
+		int flags = 0; // Use this to set SDL_RENDERER_* flags now
+
+		if (usesdl2soft)
+			flags |= SDL_RENDERER_SOFTWARE;
+		else if (cv_vidwait.value)
+		{
 #if SDL_VERSION_ATLEAST(2, 0, 18)
-		// If SDL is new enough, we can turn off vsync later.
-		flags |= SDL_RENDERER_PRESENTVSYNC;
+			// If SDL is new enough, we can turn off vsync later.
+			flags |= SDL_RENDERER_PRESENTVSYNC;
 #else
-		// However, if it isn't, we should just silently turn vid_wait off
-		// This is because the renderer will be created before the config
-		// is read and vid_wait is set from the user's preferences, and thus
-		// vid_wait will have no effect.
-		CV_StealthSetValue(&cv_vidwait, 0);
+			// However, if it isn't, we should just silently turn vid_wait off
+			// This is because the renderer will be created before the config
+			// is read and vid_wait is set from the user's preferences, and thus
+			// vid_wait will have no effect.
+			CV_StealthSetValue(&cv_vidwait, 0);
 #endif
-	}
+		}
 
-	if (!renderer)
-		renderer = SDL_CreateRenderer(window, -1, flags);
+		if (!renderer)
+			renderer = SDL_CreateRenderer(window, -1, flags);
 
-#if 0
-	// STAR NOTE: ok
-	if (renderer == NULL)
-	{
-		VIDEO_INIT_ERROR("Couldn't create rendering context: %s");
-		return SDL_FALSE;
+		if (renderer == NULL)
+		{
+			VIDEO_INIT_ERROR("Couldn't create rendering context: %s");
+			return SDL_FALSE;
+		}
 	}
-#endif
 
 #ifdef HWRENDER
 	if (rendermode == render_opengl && vid.glstate != VID_GL_LIBRARY_ERROR)
@@ -331,12 +309,7 @@ static SDL_bool Impl_RenderContextCreate(void)
 	return SDL_TRUE;
 }
 
-#if 0
-static void Impl_RenderContextDestroy(void)
-// Impl_RenderContextReset
-#else
 static SDL_bool Impl_RenderContextDestroy(void)
-#endif
 {
 	if (renderer)
 	{
@@ -360,18 +333,15 @@ static SDL_bool Impl_RenderContextDestroy(void)
 		bufSurface = NULL;
 	}
 
-	SDL_RenderClear(renderer);
-	SDL_RenderSetLogicalSize(renderer, realwidth, realheight);
-
 #ifdef HWRENDER
 	if (rendermode == render_opengl)
 	{
 		SDL_GL_MakeCurrent(window, sdlglcontext);
-		OglSdlSurface(realwidth, realheight);
 		SDL_GL_SetSwapInterval(cv_vidwait.value ? 1 : 0);
 
 		glanisotropicmode_cons_t[1].value = maximumAnisotropy;
 
+		OglSdlSurface(realwidth, realheight);
 		HWR_Startup();
 
 #if defined(__ANDROID__)
@@ -382,6 +352,8 @@ static SDL_bool Impl_RenderContextDestroy(void)
 	else
 #endif
 	{
+		SDL_RenderClear(renderer);
+		SDL_RenderSetLogicalSize(renderer, realwidth, realheight);
 		Impl_VideoSetupSurfaces(realwidth, realheight);
 	}
 
@@ -432,7 +404,7 @@ static void Impl_SetupSoftwareBuffer(void)
 	size_t size;
 
 	vid.rowbytes = vid.width * vid.bpp;
-	vid.direct = NULL;
+//	vid.direct = NULL;
 
 	free(vid.buffer);
 
@@ -449,13 +421,17 @@ static void Impl_SetupSoftwareBuffer(void)
 		I_Error("%s", M_GetText("Not enough memory for video buffer\n"));
 }
 
+//static SDL_Rect src_rect = { 0, 0, 0, 0 };
+
 static SDL_bool SDLSetMode(INT32 width, INT32 height, SDL_bool fullscreen, SDL_bool reposition)
 {
 	static SDL_bool wasfullscreen = SDL_FALSE;
 	int fullscreen_type = SDL_WINDOW_FULLSCREEN_DESKTOP;
 
-	realwidth = vid.width;
-	realheight = vid.height;
+	boolean should_set_window_size = realwidth != width || realheight != height;
+
+	src_rect.w = realwidth = width;
+	src_rect.h = realheight = height;
 
 	if (window)
 	{
@@ -472,13 +448,14 @@ static SDL_bool SDLSetMode(INT32 width, INT32 height, SDL_bool fullscreen, SDL_b
 				SDL_SetWindowFullscreen(window, 0);
 			}
 
-			// Reposition window only in windowed mode
 			SDL_SetWindowSize(window, width, height);
 
 			// STAR NOTE: maybe..... just maybe....
+			// romoney5: what the star doin
 //#if !defined(__ANDROID__)
 			if (reposition)
 			{
+				// Reposition window only in windowed mode
 				SDL_SetWindowPosition(window,
 					SDL_WINDOWPOS_CENTERED_DISPLAY(SDL_GetWindowDisplayIndex(window)),
 					SDL_WINDOWPOS_CENTERED_DISPLAY(SDL_GetWindowDisplayIndex(window))
@@ -491,11 +468,12 @@ static SDL_bool SDLSetMode(INT32 width, INT32 height, SDL_bool fullscreen, SDL_b
 	}
 	else
 	{
-		if (!Impl_CreateWindow(fullscreen))
+		if (Impl_CreateWindow(fullscreen) == SDL_FALSE)
 			return SDL_FALSE;
 
 		wasfullscreen = fullscreen;
-		SDL_SetWindowSize(window, width, height);
+		if (should_set_window_size)
+			SDL_SetWindowSize(window, width, height);
 		if (fullscreen)
 			SDL_SetWindowFullscreen(window, fullscreen_type);
 	}
@@ -542,6 +520,64 @@ static void VidWaitChanged(void)
 		SDL_GL_SetSwapInterval(cv_vidwait.value ? 1 : 0);
 	}
 #endif
+}
+
+static UINT32 VID_GetRefreshRate(void)
+{
+	int index = SDL_GetWindowDisplayIndex(window);
+	SDL_DisplayMode m;
+
+	if (SDL_WasInit(SDL_INIT_VIDEO) == 0)
+	{
+		// Video not init yet.
+		return 0;
+	}
+
+	if (SDL_GetCurrentDisplayMode(index, &m) != 0)
+	{
+		// Error has occurred.
+		return 0;
+	}
+
+	return m.refresh_rate;
+}
+
+static void Impl_SetDefaultWindowSizes(void)
+{
+	static char *default_width = NULL;
+	static char *default_height = NULL;
+
+	INT32 native_width, native_height;
+	if (!VID_GetNativeResolution(&native_width, &native_height))
+		return;
+
+	char *result, *buffer1, *buffer2;
+
+	result = va("%d", native_width);
+	buffer1 = malloc(strlen(result) + 1);
+	if (!buffer1)
+		return;
+
+	strcpy(buffer1, result);
+
+	result = va("%d", native_height);
+	buffer2 = malloc(strlen(result) + 1);
+	if (!buffer2)
+	{
+		free(buffer1);
+		return;
+	}
+
+	strcpy(buffer2, result);
+
+	free(default_width);
+	free(default_height);
+
+	default_width = buffer1;
+	default_height = buffer2;
+
+	cv_scr_width.defaultvalue = buffer1;
+	cv_scr_height.defaultvalue = buffer2;
 }
 
 static INT32 Impl_SDL_Scancode_To_Keycode(SDL_Scancode code)
@@ -704,7 +740,7 @@ void I_SetMouseGrab(boolean grab)
 
 static void VID_Command_NumModes_f (void)
 {
-	CONS_Printf(M_GetText("%d video mode(s) available(s)\n"), VID_NumModes());
+	CONS_Printf(M_GetText("%d video mode(s) available(s)\n"), MAXWINMODES);
 }
 
 // SDL2 doesn't have SDL_GetVideoSurface or a lot of the SDL_Surface flags that SDL 1.2 had
@@ -739,44 +775,76 @@ static void VID_Command_Info_f (void)
 
 static void VID_Command_ModeList_f(void)
 {
-	// List windowed modes
-	INT32 i = 0;
-	CONS_Printf("NOTE: Under SDL2, all modes are supported on all platforms.\n");
-	CONS_Printf("Under opengl, fullscreen only supports native device resolution.\n");
-	CONS_Printf("Under software, the mode is stretched up to device resolution.\n");
-	for (i = 0; i < MAXWINMODES; i++)
-	{
+	for (INT32 i = 0; i < MAXWINMODES; i++)
 		CONS_Printf("%2d: %dx%d\n", i, windowedModes[i][0], windowedModes[i][1]);
-	}
-
 }
 
 static void VID_Command_Mode_f (void)
 {
-	INT32 modenum;
-
-	if (COM_Argc()!= 2)
+	if (COM_Argc() != 2)
 	{
-		CONS_Printf(M_GetText("vid_mode <modenum> : set video mode, current video mode %i\n"), vid.modenum);
+		CONS_Printf(M_GetText("vid_mode <modenum>: set video mode\n"));
 		return;
 	}
 
-	modenum = atoi(COM_Argv(1));
-
-	if (modenum >= VID_NumModes())
+	INT32 modenum = atoi(COM_Argv(1));
+	if (modenum >= MAXWINMODES)
 		CONS_Printf(M_GetText("Video mode not present\n"));
 	else
 	{
 #ifdef NATIVESCREENRES
 		CV_StealthSetValue(&cv_nativeres, false);
 #endif
-		setmodeneeded = modenum + 1; // request vid mode change
+		if (modenum < 0)
+			modenum = 0;
+
+		vid.change.width = windowedModes[modenum][0];
+		vid.change.height = windowedModes[modenum][1];
+		vid.change.set = VID_RESOLUTION_CHANGED;
 	}
 }
 
-static void Impl_Unfocused(boolean unfocused)
+static void VID_Command_Width_f (void)
 {
-	window_notinfocus = unfocused;
+	if (COM_Argc() != 2)
+	{
+		CONS_Printf(M_GetText("vid_width <width>: set window width\n"));
+		return;
+	}
+
+	INT32 width = atoi(COM_Argv(1));
+
+	if (!SCR_IsValidResolution(width, vid.height))
+	{
+		CONS_Alert(CONS_WARNING, "Invalid width given\n");
+		return;
+	}
+
+	SCR_SetWindowSize(width, vid.height);
+}
+
+static void VID_Command_Height_f (void)
+{
+	if (COM_Argc() != 2)
+	{
+		CONS_Printf(M_GetText("vid_height <height>: set window height\n"));
+		return;
+	}
+
+	INT32 height = atoi(COM_Argv(1));
+
+	if (!SCR_IsValidResolution(vid.width, height))
+	{
+		CONS_Alert(CONS_WARNING, "Invalid height given\n");
+		return;
+	}
+
+	SCR_SetWindowSize(vid.width, height);
+}
+
+static void Impl_SetFocused(boolean focused)
+{
+	window_notinfocus = !focused;
 
 	if (window_notinfocus)
 	{
@@ -795,14 +863,14 @@ static void Impl_Unfocused(boolean unfocused)
 static void Impl_AppWillEnterBackground(void)
 {
 	appOnBackground = SDL_TRUE;
-	Impl_Unfocused(true);
+	Impl_SetFocused(false);
 }
 
 static void Impl_AppWillEnterForeground(void)
 {
 	appOnBackground = SDL_FALSE;
 	Impl_AppEnteredForeground();
-	Impl_Unfocused(false);
+    Impl_SetFocused(true);
 }
 
 #if 0
@@ -879,8 +947,18 @@ static void Impl_HandleWindowEvent(SDL_WindowEvent evt)
 			kbfocus = SDL_FALSE;
 			mousefocus = SDL_FALSE;
 			break;
-		case SDL_WINDOWEVENT_MAXIMIZED:
-			break;
+            // romoney5 TODO
+//		case SDL_WINDOWEVENT_SIZE_CHANGED:
+//			if ((SDL_GetWindowFlags(window) & SDL_WINDOW_FULLSCREEN_DESKTOP) == 0)
+//			{
+//				if (realwidth != evt.data1 || realheight != evt.data2)
+//					SCR_SetSizeNoRestore(evt.data1, evt.data2);
+//				SCR_SetDefaultMode(evt.data1, evt.data2);
+//			}
+//			break;
+//		case SDL_WINDOWEVENT_DISPLAY_CHANGED:
+//			Impl_SetDefaultWindowSizes();
+//			break;
 		case SDL_WINDOWEVENT_SIZE_CHANGED:
 #if defined(__ANDROID__)
 			windowWidth = evt.data1;
@@ -908,7 +986,7 @@ static void Impl_HandleWindowEvent(SDL_WindowEvent evt)
 			if (cv_nativeres.value && changed)
 			{
 				SCR_CheckNativeMode();
-				setmodeneeded = vid.modenum + 1;
+//				setmodeneeded = vid.modenum + 1;
 
 				// Stealth change current resolution divider variable
 				if (cv_nativeresauto.value)
@@ -925,7 +1003,7 @@ static void Impl_HandleWindowEvent(SDL_WindowEvent evt)
 	if (mousefocus && kbfocus)
 	{
 		// Tell game we got focus back, resume music if necessary
-		Impl_Unfocused(false);
+		Impl_SetFocused(true);
 
 		if (!firsttimeonmouse && cv_usemouse.value)
 			I_StartupMouse();
@@ -936,7 +1014,7 @@ static void Impl_HandleWindowEvent(SDL_WindowEvent evt)
 	else if (!mousefocus && !kbfocus)
 	{
 		// Tell game we lost focus, pause music
-		Impl_Unfocused(true);
+		Impl_SetFocused(false);
 
 		if (!disable_mouse)
 			SDLforceUngrabMouse();
@@ -1479,14 +1557,6 @@ void Impl_HandleVideoEvent(SDL_Event *evt)
 void I_GetEvent(void)
 {
 	SDL_Event evt;
-	// We only want the first motion event,
-	// otherwise we'll end up catching the warp back to center.
-	//int mouseMotionOnce = 0;
-
-	if (!graphics_started)
-	{
-		return;
-	}
 
 	mousemovex = mousemovey = 0;
 
@@ -1497,6 +1567,7 @@ void I_GetEvent(void)
 			default:
 				Impl_HandleVideoEvent(&evt);
 				break;
+			// TODO: Move input code out of this file, desperately
 			case SDL_KEYUP:
 			case SDL_KEYDOWN:
 				Impl_HandleKeyboardEvent(evt.key, evt.type);
@@ -1827,29 +1898,21 @@ void I_OsPolling(void)
 	if (mod & KMOD_CAPS) capslock = true;
 }
 
+static void Impl_BlitSurfaceRegion(void)
+{
+    SDL_BlitSurface(bufSurface, &src_rect, vidSurface, &src_rect);
+    // Fury -- there's no way around UpdateTexture, the GL backend uses it anyway
+    SDL_LockSurface(vidSurface);
+    SDL_UpdateTexture(texture, &src_rect, vidSurface->pixels, vidSurface->pitch);
+    SDL_UnlockSurface(vidSurface);
+}
+
 //
 // I_UpdateNoBlit
 //
 void I_UpdateNoBlit(void)
 {
-	if (rendermode == render_none)
-		return;
-	if (exposevideo)
-	{
-#ifdef HWRENDER
-		if (rendermode == render_opengl)
-		{
-			OglSdlFinishUpdate(cv_vidwait.value);
-		}
-		else
-#endif
-		if (rendermode == render_soft)
-		{
-			SDL_RenderCopy(renderer, texture, NULL, NULL);
-			SDL_RenderPresent(renderer);
-		}
-	}
-	exposevideo = SDL_FALSE;
+
 }
 
 //
@@ -1912,8 +1975,6 @@ void I_FinishUpdate(void)
 		OglSdlFinishUpdate(cv_vidwait.value);
 	}
 #endif
-
-	exposevideo = SDL_FALSE;
 }
 
 //
@@ -1957,75 +2018,19 @@ void I_SetPalette(RGBA_t *palette)
 	if (bufSurface) SDL_SetPaletteColors(bufSurface->format->palette, localPalette, 0, 256);
 }
 
-// return number of fullscreen + X11 modes
-INT32 VID_NumModes(void)
-{
-	return MAXWINMODES;
-}
-
-const char *VID_GetModeName(INT32 modeNum)
-{
-	if (modeNum == -1)
-		return fallback_resolution_name;
-	else if (modeNum > MAXWINMODES)
-		return NULL;
-
-	snprintf(&vidModeName[modeNum][0], 32, "%dx%d", windowedModes[modeNum][0], windowedModes[modeNum][1]);
-
-	return &vidModeName[modeNum][0];
-}
-
-INT32 VID_GetModeForSize(INT32 w, INT32 h)
-{
-	int i;
-	for (i = 0; i < MAXWINMODES; i++)
-	{
-		if (windowedModes[i][0] == w && windowedModes[i][1] == h)
-		{
-			return i;
-		}
-	}
-	return -1;
-}
-
-void VID_PrepareModeList(void)
-{
-	// Under SDL2, we just use the windowed modes list, and scale in windowed fullscreen.
-	allow_fullscreen = true;
-}
-
-void VID_DisplayGLError(void)
-{
-#ifdef HWRENDER
-	if (menuactive)
-	{
-		if (lastglerror)
-		{
-			size_t len = strlen(lastglerror);
-			while (lastglerror[len] == '\n' || lastglerror[len] == '\0')
-				lastglerror[len--] = '\0';
-			M_StartMessage(va(M_GetText("OpenGL failed to load:\n\n%s\n\n%s"), lastglerror, M_GetUserActionString(PRESS_A_KEY_MESSAGE)), NULL, MM_NOTHING);
-		}
-		else
-			M_ShowAnyKeyMessage("OpenGL failed to load.\nCheck the console\nor log file for details.\n\n");
-	}
-#endif
-}
-
 void VID_CheckGLLoaded(rendermode_t oldrender)
 {
 	(void)oldrender;
 #ifdef HWRENDER
 	if (vid.glstate == VID_GL_LIBRARY_ERROR) // Well, it didn't work the first time anyway.
 	{
-		android_data.renderer_switcherror = render_opengl;
 		rendermode = oldrender;
 		if (chosenrendermode == render_opengl) // fallback to software
 			rendermode = render_soft;
-		if (setrenderneeded)
+		if (vid.change.renderer != -1)
 		{
 			CV_StealthSetValue(&cv_renderer, oldrender);
-			setrenderneeded = 0;
+			vid.change.renderer = 0;
 		}
 	}
 #endif
@@ -2047,12 +2052,14 @@ INT32 VID_CheckRenderer(void)
 	rendermode_t oldrenderer = rendermode;
 #endif
 
+	refresh_rate = VID_GetRefreshRate();
+
 	if (dedicated)
 		return 0;
 
-	if (setrenderneeded)
+	if (vid.change.renderer != -1)
 	{
-		rendermode = setrenderneeded;
+		rendermode = vid.change.renderer;
 		rendererchanged = 1;
 
 #ifdef HWRENDER
@@ -2062,63 +2069,26 @@ INT32 VID_CheckRenderer(void)
 
 			// Initialize OpenGL before calling SDLSetMode, because it calls OglSdlSurface.
 			if (vid.glstate == VID_GL_LIBRARY_NOTLOADED)
-				VID_StartupOpenGL();
+				Impl_InitOpenGL();
 			else if (vid.glstate == VID_GL_LIBRARY_ERROR)
-			{
-				android_data.renderer_switcherror = rendermode;
 				rendererchanged = false;
-			}
 		}
 #endif
 
-#if 1
-#ifdef HWRENDER
-		if (vid.glstate == VID_GL_LIBRARY_LOADED)
-		{
-			// From there, the OpenGL context was already created.
-			contextcreated = true;
-		}
-#endif
-
-		// STAR NOTE: hi
-#if !defined(__ANDROID__)
-		if (rendererchanged && !contextcreated)
-			Impl_RenderContextCreate();
-#endif
-#endif
-
-		setrenderneeded = 0;
+		vid.change.renderer = -1;
 	}
 
-	SDL_bool center = setmodeneeded ? SDL_TRUE : SDL_FALSE;
-
-#if 0
-	// STAR NOTE: further break away
-	realwidth = vid.width;
-	realheight = vid.height;
-#endif
-
-#if 1
-	// STAR NOTE: break away
-#if defined(__ANDROID__)
-	if (modechanged || rendererchanged)
-#if 0
-		Impl_RenderContextReset();
-#else
-		// STAR NOTE: wuh
-		Impl_RenderContextDestroy();
-#endif
-#endif
-#endif
-
-	if (SDLSetMode(vid.width, vid.height, USE_FULLSCREEN, center) == SDL_FALSE)
+	if (SDLSetMode(vid.width, vid.height, USE_FULLSCREEN, vid.change.set != VID_RESOLUTION_RESIZED_WINDOW) == SDL_FALSE)
 	{
 		if (!graphics_started)
+		{
+			// Guess I'll die
 			I_Error("Couldn't initialize video");
+		}
 		else
 		{
 			CONS_Printf("Couldn't initialize video\n");
-			return SDL_FALSE;
+			return false;
 		}
 	}
 
@@ -2151,77 +2121,84 @@ INT32 VID_CheckRenderer(void)
 	return rendererchanged;
 }
 
-static void Impl_GetCurrentDisplayMode(INT32 *width, INT32 *height)
+static boolean Impl_GetCurrentDisplayMode(INT32 *width, INT32 *height)
 {
 	int i = SDL_GetWindowDisplayIndex(window);
+	if (i < 0)
+		return false;
+
 	SDL_DisplayMode resolution;
 
-	if (i < 0)
-		return;
-
-	if (!SDL_GetCurrentDisplayMode(i, &resolution))
+	if (SDL_GetCurrentDisplayMode(i, &resolution) == 0)
 	{
 		if ((*width) == 0)
 			(*width) = (INT32)(resolution.w);
 		if ((*height) == 0)
 			(*height) = (INT32)(resolution.h);
+		return true;
 	}
+
+	return false;
 }
 
-void VID_GetNativeResolution(INT32 *width, INT32 *height)
+boolean VID_GetNativeResolution(INT32 *width, INT32 *height)
 {
 	INT32 w = 0, h = 0;
+	boolean success = false;
 
 #if defined(__ANDROID__)
 	if (appWindowWidth && appWindowHeight)
 	{
 		w = appWindowWidth;
 		h = appWindowHeight;
+		success = true;
 	}
+	else
 #endif
+	{
+		success = Impl_GetCurrentDisplayMode(&w, &h);
+	}
 
-	if (M_CheckParm("-nativewidth") && M_IsNextParm())
-		w = atoi(M_GetNextParm());
-	if (M_CheckParm("-nativeheight") && M_IsNextParm())
-		h = atoi(M_GetNextParm());
+	if (!success)
+	{
+		w = BASEVIDWIDTH;
+		h = BASEVIDHEIGHT;
+	}
 
-	if (!w || !h)
-		Impl_GetCurrentDisplayMode(&w, &h);
+	if (width)
+		*width = w;
+	if (height)
+		*height = h;
 
-	if (!w) w = BASEVIDWIDTH;
-	if (!h) h = BASEVIDHEIGHT;
-
-	if (width) *width = w;
-	if (height) *height = h;
+	return success;
 }
 
 static UINT32 refresh_rate;
-static UINT32 VID_GetRefreshRate(void)
-{
-	int index = SDL_GetWindowDisplayIndex(window);
-	SDL_DisplayMode m;
+//static UINT32 VID_GetRefreshRate(void)
+//{
+//	int index = SDL_GetWindowDisplayIndex(window);
+//	SDL_DisplayMode m;
+//
+//	if (SDL_WasInit(SDL_INIT_VIDEO) == 0)
+//	{
+//		// Video not init yet.
+//		return 0;
+//	}
+//
+//	if (SDL_GetCurrentDisplayMode(index, &m) != 0)
+//	{
+//		// Error has occurred.
+//		return 0;
+//	}
+//
+//	return m.refresh_rate;
+//}
 
-	if (SDL_WasInit(SDL_INIT_VIDEO) == 0)
-	{
-		// Video not init yet.
-		return 0;
-	}
-
-	if (SDL_GetCurrentDisplayMode(index, &m) != 0)
-	{
-		// Error has occurred.
-		return 0;
-	}
-
-	return m.refresh_rate;
-}
-
-INT32 VID_SetMode(INT32 modeNum)
+void VID_SetSize(INT32 width, INT32 height)
 {
 	SDLdoUngrabMouse();
 
 	vid.recalc = true;
-	vid.bpp = 1;
 
 #ifdef NATIVESCREENRES
 	if (cv_nativeres.value)
@@ -2242,50 +2219,37 @@ INT32 VID_SetMode(INT32 modeNum)
 			vid.height = MAXVIDHEIGHT;
 		else if (vid.height < BASEVIDHEIGHT)
 			vid.height = BASEVIDHEIGHT;
-
-		vid.modenum = VID_GetModeForSize(cv_scr_width.value, cv_scr_height.value);
 	}
 	else
 #endif
+	if (width > 0 && height > 0 && SCR_IsValidResolution(width, height))
 	{
-		if (modeNum < 0)
-			modeNum = 0;
-		if (modeNum >= MAXWINMODES)
-			modeNum = MAXWINMODES-1;
-
-		vid.width = windowedModes[modeNum][0];
-		vid.height = windowedModes[modeNum][1];
-		vid.modenum = modeNum;
+		vid.width = width;
+		vid.height = height;
 	}
 
-	//Impl_SetWindowName("SRB2 "VERSIONSTRING);
-	src_rect.w = vid.width;
-	src_rect.h = vid.height;
-
-	refresh_rate = VID_GetRefreshRate();
-
 	VID_CheckRenderer();
-	return SDL_TRUE;
 }
 
-static void Impl_BlitSurfaceRegion(void)
+boolean VID_IsMaximized(void)
 {
-	SDL_BlitSurface(bufSurface, &src_rect, vidSurface, &src_rect);
-	// Fury -- there's no way around UpdateTexture, the GL backend uses it anyway
-	SDL_LockSurface(vidSurface);
-	SDL_UpdateTexture(texture, &src_rect, vidSurface->pixels, vidSurface->pitch);
-	SDL_UnlockSurface(vidSurface);
+	if (window)
+		return SDL_GetWindowFlags(window) & SDL_WINDOW_MAXIMIZED;
+	return false;
+}
+
+void VID_RestoreWindow(void)
+{
+	if (window)
+		SDL_RestoreWindow(window);
 }
 
 static SDL_bool Impl_CreateWindow(SDL_bool fullscreen)
 {
-	int flags = 0;
-
-	if (rendermode == render_none) // dedicated
-		return SDL_TRUE; // Monster Iestyn -- not sure if it really matters what we return here tbh
+	int flags = SDL_WINDOW_RESIZABLE;
 
 	if (window != NULL)
-		return SDL_FALSE;
+		return SDL_TRUE;
 
 	if (fullscreen)
 		flags |= SDL_WINDOW_FULLSCREEN_DESKTOP;
@@ -2306,33 +2270,33 @@ static SDL_bool Impl_CreateWindow(SDL_bool fullscreen)
 	Impl_SetColorBufferDepth(8, 8, 8, 8);
 #endif
 
-#ifdef NATIVESCREENRES
-	flags |= SDL_WINDOW_RESIZABLE;
-#endif
-
 	// Create a window
-	window = SDL_CreateWindow("SRB2 "VERSIONSTRING, SDL_WINDOWPOS_CENTERED, SDL_WINDOWPOS_CENTERED,
-			realwidth, realheight, flags);
-
+	window = SDL_CreateWindow("SRB2 "VERSIONSTRING, SDL_WINDOWPOS_CENTERED, SDL_WINDOWPOS_CENTERED, realwidth, realheight, flags);
 	if (window == NULL)
 	{
 		VIDEO_INIT_ERROR("Couldn't create window: %s");
 		return SDL_FALSE;
 	}
 
-	Impl_SetWindowIcon();
+	SDL_SetWindowMinimumSize(window, BASEVIDWIDTH, BASEVIDHEIGHT);
 
-	if (!Impl_RenderContextCreate())
+#ifdef USE_WINDOW_ICON
+	Impl_SetWindowIcon();
+#endif
+
+	if (!Impl_RenderContextCreate()) // romoney5 TODO
 		return SDL_FALSE;
 
 	return SDL_TRUE;
 }
 
+#ifdef USE_WINDOW_ICON
 static void Impl_SetWindowIcon(void)
 {
 	if (window && icoSurface)
 		SDL_SetWindowIcon(window, icoSurface);
 }
+#endif
 
 static void Impl_VideoSetupBuffer(void)
 {
@@ -2481,6 +2445,8 @@ void I_StartupGraphics(void)
 	COM_AddCommand ("vid_info", VID_Command_Info_f, COM_LUA);
 	COM_AddCommand ("vid_modelist", VID_Command_ModeList_f, COM_LUA);
 	COM_AddCommand ("vid_mode", VID_Command_Mode_f, 0);
+	COM_AddCommand ("vid_width", VID_Command_Width_f, 0);
+	COM_AddCommand ("vid_height", VID_Command_Height_f, 0);
 	CV_RegisterVar (&cv_vidwait);
 #ifdef DITHER
 	CV_RegisterVar (&cv_dither);
@@ -2492,7 +2458,8 @@ void I_StartupGraphics(void)
 	keyboard_started = true;
 
 	// If it wasn't already initialized
-	Impl_InitVideoSubSystem();
+	if (!video_init)
+		Impl_InitVideoSubSystem();
 
 	const char *vd = SDL_GetCurrentVideoDriver();
 	if (vd)
@@ -2559,61 +2526,33 @@ void I_StartupGraphics(void)
 	usesdl2soft = M_CheckParm("-softblit");
 	borderlesswindow = M_CheckParm("-borderless");
 
-	//SDL_EnableKeyRepeat(SDL_DEFAULT_REPEAT_DELAY>>1,SDL_DEFAULT_REPEAT_INTERVAL<<2);
-	//VID_Command_ModeList_f();
-
 #ifdef HWRENDER
 	if (rendermode == render_opengl)
-		VID_StartupOpenGL();
+		Impl_InitOpenGL();
 #endif
 
 	// Window icon
-#ifdef HAVE_IMAGE
+#ifdef USE_WINDOW_ICON
 	icoSurface = IMG_ReadXPMFromArray(SDL_icon_xpm);
 #endif
 
 	// Fury: we do window initialization after GL setup to allow
 	// SDL_GL_LoadLibrary to work well on Windows
+	vid.recalc = true;
+	vid.bpp = 1;
+	vid.change.renderer = -1;
 
 	// Create window
-	//Impl_CreateWindow(USE_FULLSCREEN);
-	//Impl_SetWindowName("SRB2 "VERSIONSTRING);
-
-	vid.width = BASEVIDWIDTH; // Default size for startup
-	vid.height = BASEVIDHEIGHT; // BitsPerPixel is the SDL interface's
-	vid.recalc = true;
-	vid.direct = NULL;
-	vid.bpp = 1;
-	vid.WndParent = NULL;
+	VID_SetSize(BASEVIDWIDTH, BASEVIDHEIGHT);
 
 #ifdef HAVE_TTF
 	I_ShutdownTTF();
 #endif
 
-#ifdef NATIVESCREENRES
-	Impl_SetNativeResolution();
-	VID_CheckRenderer();
-#else
-	// Default size for startup
-	VID_SetMode(VID_GetModeForSize(vid.width, vid.height));
-#endif
-
 	if (M_CheckParm("-nomousegrab"))
 		mousegrabok = SDL_FALSE;
-#if 0 // defined (_DEBUG)
-	else
-	{
-		char videodriver[4] = {'S','D','L',0};
-		if (!M_CheckParm("-mousegrab") &&
-		    *strncpy(videodriver, SDL_GetCurrentVideoDriver(), 4) != '\0' &&
-		    strncasecmp("x11",videodriver,4) == 0)
-			mousegrabok = SDL_FALSE; //X11's XGrabPointer not good
-	}
-#endif
-	realwidth = (Uint16)vid.width;
-	realheight = (Uint16)vid.height;
 
-	//VID_Command_Info_f();
+	VID_Command_Info_f();
 	SDLdoUngrabMouse();
 
 	SDL_RaiseWindow(window);
@@ -2627,7 +2566,7 @@ void I_StartupGraphics(void)
 	graphics_started = true;
 }
 
-void VID_StartupOpenGL(void)
+static void Impl_InitOpenGL(void)
 {
 #ifdef HWRENDER
 	if (vid.glstate == VID_GL_LIBRARY_LOADED)
@@ -2638,7 +2577,6 @@ void VID_StartupOpenGL(void)
 	gl_powersoftwo = true;
 #endif
 
-	CONS_Printf("VID_StartupOpenGL()...\n");
 	HWD.pfnInit             = hwSym("Init",NULL);
 	HWD.pfnFinishUpdate     = NULL;
 	HWD.pfnDraw2DLine       = hwSym("Draw2DLine",NULL);
@@ -2693,13 +2631,10 @@ void VID_StartupOpenGL(void)
 		vid.glstate = VID_GL_LIBRARY_ERROR;
 
 		CV_StealthSet(&cv_renderer, "Software");
+
 		rendermode = render_soft;
 
-		if (setrenderneeded)
-		{
-			android_data.renderer_switcherror = render_opengl;
-			setrenderneeded = 0;
-		}
+		vid.change.renderer = -1;
 	}
 #endif
 }
@@ -3050,20 +2985,27 @@ void I_ReportProgress(int progress)
 
 void I_ShutdownGraphics(void)
 {
-	const rendermode_t oldrendermode = rendermode;
-
-	rendermode = render_none;
-	if (icoSurface) SDL_FreeSurface(icoSurface);
+#ifdef USE_WINDOW_ICON
+	if (icoSurface)
+		SDL_FreeSurface(icoSurface);
 	icoSurface = NULL;
-	if (oldrendermode == render_soft)
+#endif
+
+	if (rendermode == render_soft)
 	{
-		if (vidSurface) SDL_FreeSurface(vidSurface);
+		if (vidSurface)
+			SDL_FreeSurface(vidSurface);
 		vidSurface = NULL;
-		if (vid.buffer) free(vid.buffer);
-		vid.buffer = NULL;
-		if (bufSurface) SDL_FreeSurface(bufSurface);
+
+		if (bufSurface)
+			SDL_FreeSurface(bufSurface);
 		bufSurface = NULL;
 	}
+
+	free(vid.buffer);
+	vid.buffer = NULL;
+
+	rendermode = render_none;
 
 	I_OutputMsg("I_ShutdownGraphics(): ");
 

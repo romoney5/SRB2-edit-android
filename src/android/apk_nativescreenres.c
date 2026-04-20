@@ -57,11 +57,12 @@ consvar_t cv_nativerescompare = NATIVERES_CVAR("nativerescompare", "Height", nat
 // Set the mode number based on the resolution saved in the config
 void APK_SCR_SetModeFromConfig(void)
 {
-	if (cv_fullscreen.value)
-		setmodeneeded = VID_GetModeForSize(cv_scr_width.value, cv_scr_height.value);
-	else
-		setmodeneeded = VID_GetModeForSize(cv_scr_width_w.value, cv_scr_height_w.value);
-	setmodeneeded++;
+    // romoney5 TODO
+//	if (cv_fullscreen.value)
+//		setmodeneeded = VID_GetModeForSize(cv_scr_width.value, cv_scr_height.value);
+//	else
+//		setmodeneeded = VID_GetModeForSize(cv_scr_width_w.value, cv_scr_height_w.value);
+//	setmodeneeded++;
 }
 
 void SCR_CheckNativeMode(void)
@@ -94,15 +95,16 @@ static void SCR_ToggleNativeRes(void)
 {
 	INT32 mode;
 
-	if (cv_fullscreen.value)
-		mode = VID_GetModeForSize(cv_scr_width.value, cv_scr_height.value);
-	else
-		mode = VID_GetModeForSize(cv_scr_width_w.value, cv_scr_height_w.value);
-
-	if (mode == -1)
-		mode = VID_GetModeForSize(BASEVIDWIDTH, BASEVIDHEIGHT);
-
-	setmodeneeded = mode + 1;
+//	if (cv_fullscreen.value)
+//		mode = VID_GetModeForSize(cv_scr_width.value, cv_scr_height.value);
+//	else
+//		mode = VID_GetModeForSize(cv_scr_width_w.value, cv_scr_height_w.value);
+//
+//	if (mode == -1)
+//		mode = VID_GetModeForSize(BASEVIDWIDTH, BASEVIDHEIGHT);
+//
+//	setmodeneeded = mode + 1;
+    // romoney5 TODO: setmodeneeded
 	android_data.scr_resdiv = FixedToFloat(cv_nativeresdiv.value);
 }
 
@@ -137,8 +139,8 @@ static void SCR_NativeResAutoChanged(void)
 	if (cv_nativeres.value)
 	{
 		APK_SCR_SetModeFromConfig();
-		if (setmodeneeded <= 0)
-			setmodeneeded = VID_GetModeForSize(BASEVIDWIDTH, BASEVIDHEIGHT) + 1;
+//		if (setmodeneeded <= 0)
+//			setmodeneeded = VID_GetModeForSize(BASEVIDWIDTH, BASEVIDHEIGHT) + 1;
 	}
 }
 
